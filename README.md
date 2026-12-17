@@ -1,0 +1,144 @@
+# Theo dõi bình chọn Làn Sóng Xanh 2026
+
+Tool theo dõi số vote công khai tại <https://lansongxanh.1vote.vn/> cho 2 hạng mục **Nam** và **Nữ ca sĩ/rapper được yêu thích nhất (vòng 1)**. Tool làm 4 việc: lưu snapshot mỗi 5 phút, thống kê vote tăng theo giờ và theo ngày, quy đổi ra tiền (giá trị ước tính), và tính chi phí để vượt đối thủ hoặc vào Top 10.
+
+> Tool **chỉ đọc** dữ liệu công khai. Tool không vote, không đăng nhập, không tạo tài khoản.
+> Lưu ý: Điều khoản sử dụng của Eventista (mục (i)) cấm tải nội dung bằng công cụ tự động. Bạn đã chọn chấp nhận rủi ro này. Tool chỉ gửi 2 request mỗi 5 phút.
+
+Yêu cầu gốc của dự án nằm ở [docs/yeu-cau.md](docs/yeu-cau.md).
+
+## Nguồn dữ liệu (kết quả khảo sát)
+
+| Endpoint (`https://eventista-platform-api.1vote.vn`) | Dùng để |
+|---|---|
+| `GET /v2/tenants/nIm2rm/events` | Lấy giờ mở và đóng cổng, tên hạng mục |
+| `GET /v2/tenants/nIm2rm/events/{eventId}/vote-trends?limit=500` | Lấy hạng, tên và tổng vote (`totalVotes`) của từng nghệ sĩ |
+
+- Hạng mục Nam: `EVENT_WigVk` (75 nghệ sĩ). Hạng mục Nữ: `EVENT_jufqd` (27 nghệ sĩ).
+- Phải truyền `limit`, nếu không API chỉ trả 50 người đầu.
+- Không cần đăng nhập.
+- Cổng mở 20:00 ngày 17/12/2026 và đóng 00:00 ngày 26/12/2026 (giờ Việt Nam).
+- **Giá gói vote không công khai** (phải đăng nhập mới xem được), nên bạn tự điền vào `config.yaml`.
+
+## Cấu trúc
+
+```
+app.py              Dashboard Streamlit
+collect.py          Chạy collector (thu thập dữ liệu)
+config.yaml         Cấu hình: hạng mục, chu kỳ, kho lưu trữ, BẢNG GIÁ GÓI VOTE
+lsx/api.py          Gọi API, tự thử lại khi lỗi mạng
+lsx/storage.py      Lưu trữ: SQLite (local) hoặc Google Sheets (Render)
+lsx/collector.py    Vòng lặp 5 phút, ghi log, đánh dấu lượt lỗi
+lsx/stats.py        Thống kê: vote tăng, theo giờ/ngày, trung bình, giờ cao điểm, khoảng cách
+lsx/money.py        Quy ra tiền, tổ hợp gói rẻ nhất, dự báo đến hạn
+start.sh            Lệnh khởi động trên Render (collector + dashboard)
+render.yaml         Cấu hình deploy Render
+```
+
+## Cài đặt (chạy trên máy)
+
+Cần Python 3.11 trở lên.
+
+```bash
+pip install -r requirements.txt
+```
+
+## Chạy trên máy (lưu vào SQLite)
+
+Mở 2 cửa sổ terminal:
+
+```bash
+# Cửa sổ 1: collector, chạy liên tục
+python collect.py
+
+# Cửa sổ 2: dashboard, mở http://localhost:8501
+streamlit run app.py
+```
+
+- `python collect.py --once`: lấy 1 snapshot ngay rồi thoát (dùng để thử).
+- Collector tự chờ đến 10 phút trước giờ mở cổng mới bắt đầu ghi, và dừng ghi sau khi đóng cổng 60 phút.
+- Dữ liệu lưu ở `data/lsx.db`. Log lưu ở `logs/collector.log`.
+
+## Cấu hình `.env` (link Google Sheet, mật khẩu)
+
+Thông tin riêng **không** nằm trong code mà để ở file `.env` (đã nằm trong `.gitignore`):
+
+```bash
+cp .env.example .env    # rồi mở .env điền giá trị
+```
+
+| Biến | Ý nghĩa |
+|---|---|
+| `STORAGE` | `sqlite` (lưu trong máy) hoặc `gsheets` (lưu lên Google Sheets) |
+| `GSHEET_URL` | Link Google Sheet, dán nguyên link hoặc chỉ ID |
+| `GOOGLE_APPLICATION_CREDENTIALS` | Đường dẫn file service account |
+| `APP_PASSWORD` | Mật khẩu vào dashboard (để trống thì không hỏi) |
+
+Biến môi trường đặt sẵn trên máy, hoặc trên Render, sẽ được ưu tiên hơn file `.env`.
+
+## Điền bảng giá gói vote
+
+Đăng nhập trang bình chọn, xem các gói, rồi sửa `config.yaml`:
+
+```yaml
+pricing:
+  packages:
+    - {name: "Gói 10 vote", votes: 10, price: 10000}
+    - {name: "Gói 100 vote", votes: 100, price: 90000}
+```
+
+Bạn cũng có thể sửa tạm trên dashboard (tab **Máy tính chi phí**). Bản sửa trên giao diện mất khi tải lại trang.
+
+## Deploy lên Render (miễn phí, chạy 24/7)
+
+Trên Render chỉ có 1 Web Service, chạy cả collector lẫn dashboard. Dữ liệu ghi vào **Google Sheets** vì ổ đĩa của gói Free bị xoá mỗi lần khởi động lại.
+
+1. **Google Sheet**: share quyền *Editor* cho email service account (`client_email` trong `service_account.json`). Tool tự tạo các tab `candidates`, `runs`, `meta`, `votes_*`, `rank_*`.
+2. **Đưa code lên GitHub** (repo private). File `service_account.json` đã nằm trong `.gitignore`. **Tuyệt đối không commit file này.**
+3. Trên Render chọn **New → Blueprint**, chọn repo. Render đọc `render.yaml` (region Singapore, gói Free) và hỏi bạn các giá trị:
+   - `GSHEET_URL`: link của sheet ở bước 1. Render không đọc file `.env`, nên phải nhập giá trị này tại đây.
+   - `APP_PASSWORD`: mật khẩu vào dashboard. Để trống thì ai có link cũng xem được.
+4. Vào service, chọn **Environment → Secret Files → Add**. Đặt tên file `service_account.json`, dán nội dung file vào. Render đặt file ở `/etc/secrets/service_account.json`, đúng với biến `GOOGLE_APPLICATION_CREDENTIALS`.
+5. **Chống ngủ**: gói Free sẽ ngủ sau 15 phút không có truy cập, và lúc đó collector cũng dừng. Tạo monitor tại <https://uptimerobot.com> hoặc <https://cron-job.org>:
+   - URL: `https://<tên-service>.onrender.com/_stcore/health`
+   - Chu kỳ: **5 phút**
+6. Kiểm tra: mở tab **Logs** trên Render, mỗi 5 phút phải có dòng kiểu `[EVENT_WigVk] ... 75 nghệ sĩ, tổng ... vote`. Nếu thấy lỗi 403 hoặc timeout liên tục thì có thể 1VOTE chặn IP của Render. Khi đó chuyển sang chạy collector trên máy (xem phần dưới).
+
+Gói Free có 750 giờ mỗi tháng, đủ cho 1 service chạy 24/7. Khi Render khởi động lại service, vài snapshot có thể bị lỡ. Các khoảng đó được đánh dấu "mất dữ liệu" chứ không bị tính là 0 vote.
+
+## Chạy 24/7 trên máy Windows (phương án dự phòng)
+
+- Dùng **Task Scheduler**: tạo task với trigger *At startup*, action là `python C:\...\lsx-2026\collect.py`, start in là thư mục dự án. Tick *Restart if the task fails*.
+- Tắt chế độ ngủ của máy: Settings → Power → *Sleep: Never*.
+- Muốn dashboard trên máy cũng đọc chung dữ liệu với Render thì chạy với `STORAGE=gsheets`.
+
+## Dùng dashboard
+
+- **Navbar** trên cùng có 2 tab: **Nghệ sĩ Nữ** và **Nghệ sĩ Nam**. Chọn tab nào thì dashboard hiển thị hạng mục đó.
+- **Nghệ sĩ làm mốc so sánh** (ô chọn ngay dưới tiêu đề): mặc định là **LYHAN** (đổi mặc định ở `baseline_artist` trong `config.yaml`). Có thể chọn bất kỳ nghệ sĩ nào. Mỗi hạng mục nhớ mốc riêng, kể cả khi chuyển qua lại trên navbar.
+- Tab **So sánh với &lt;mốc&gt;** gồm:
+  - Hạng của mốc, khoảng cách tới Top 1, tới người ngay trên, tới người ngay dưới, so với mốc Top 10.
+  - Bảng chênh lệch vote giữa mốc và từng nghệ sĩ khác, khoảng cách thay đổi trong 1 giờ qua, và dự kiến sau bao nhiêu giờ thì bắt kịp nhau.
+  - Biểu đồ chênh lệch.
+- Máy tính chi phí và biểu đồ so sánh nghệ sĩ mặc định chọn sẵn nghệ sĩ làm mốc.
+- Footer ghi tác giả và nhà tài trợ, sửa ở mục `footer` trong `config.yaml`.
+
+## Cách tính
+
+- **Vote tăng** = chênh lệch tổng vote giữa 2 snapshot liên tiếp. Vote tăng được tính vào giờ của snapshot sau.
+- **Mất dữ liệu**: nếu 2 snapshot cách nhau hơn 7,5 phút (1,5 × chu kỳ) thì khoảng đó bị đánh dấu. Giờ hoặc ngày không có snapshot nào sẽ **để trống, không tính là 0**. Tab *Tình trạng thu thập* liệt kê các khoảng mất dữ liệu và các lượt lỗi.
+- **TB 1 giờ** = (vote hiện tại − vote lúc bắt đầu theo dõi) / số giờ theo dõi. **TB 1 ngày** = TB 1 giờ × 24.
+- **Giờ cao điểm**: giờ có vote tăng nhiều nhất, chỉ xét những giờ đủ dữ liệu. Biểu đồ "Khung giờ cao điểm" là trung bình theo khung giờ 0–23h.
+- **Quy ra tiền (giá trị ước tính)**: vote tăng × giá mỗi vote. Mức thấp tính theo gói rẻ nhất, mức cao theo gói đắt nhất. Vì có vote miễn phí trên app 1Zone, số tiền thật có thể thấp hơn.
+- **Máy tính chi phí**:
+  - Tốc độ tăng của mỗi nghệ sĩ lấy từ N giờ gần nhất (mặc định 6 giờ).
+  - Dự báo lúc đóng cổng = vote hiện tại + tốc độ × số giờ còn lại.
+  - Số vote cần thêm = mức dự báo của mốc cần vượt − mức dự báo của nghệ sĩ mình + 1, cộng thêm % dự phòng.
+  - Mục tiêu "Top 10" nghĩa là phải vượt người đứng thứ 10 trong số các nghệ sĩ còn lại (tính theo dự báo).
+  - Tổ hợp gói rẻ nhất được tìm bằng quy hoạch động.
+
+## Xuất dữ liệu
+
+Tab **Xuất dữ liệu** có các file sau:
+- CSV: snapshot, theo giờ, theo ngày (mã hoá UTF-8 BOM, mở thẳng bằng Excel được).
+- Excel: bảng xếp hạng từng hạng mục, số liệu theo giờ, theo ngày, nhật ký thu thập và snapshot.
