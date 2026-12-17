@@ -173,7 +173,15 @@
   function renderAlerts() {
     const out = [];
     if (S.meta.store_error) out.push(alertBox('danger', `<b>Lỗi kho dữ liệu:</b> ${esc(S.meta.store_error)}`));
-    if (S.data && S.data.empty) out.push(alertBox('info', `Chưa có snapshot nào cho hạng mục này. Collector bắt đầu ghi từ 10 phút trước giờ mở cổng (${fmtTs(S.meta.event_start)}).`));
+    if (S.data && S.data.empty) {
+      out.push(S.data.error
+        ? alertBox('danger', `Không lấy được danh sách nghệ sĩ từ trang bình chọn: ${esc(S.data.error)}`)
+        : alertBox('info', 'Chưa có dữ liệu cho hạng mục này.'));
+    }
+    if (S.data && S.data.preview) {
+      out.push(alertBox('info', `<b>Cổng chưa mở.</b> Danh sách nghệ sĩ lấy trực tiếp từ trang bình chọn lúc ${fmtTs(S.data.preview)} `
+        + `(cập nhật mỗi 5 phút), số vote hiện đều là 0. Từ ${fmtTs(S.meta.event_start)} hệ thống tự lưu số vote mỗi ${S.meta.interval} phút vào sheet và hiển thị tại đây.`));
+    }
     $('#alerts').innerHTML = out.join('');
   }
 
@@ -205,7 +213,7 @@
       stat('Cách người ngay trên', b.above ? fmtInt(b.above.gap) : '–', b.above ? esc(b.above.name) : ''),
       stat('Hơn người ngay dưới', b.below ? fmtInt(b.below.gap) : '–', b.below ? esc(b.below.name) : ''),
     ].join('');
-    $('#baseTopNote').innerHTML = b.top_gap === null ? '' : (b.top_gap >= 0
+    $('#baseTopNote').innerHTML = (b.top_gap === null || d.preview) ? '' : (b.top_gap >= 0
       ? `${esc(name)} đang trong Top ${top}, hơn hạng ${top + 1} <b>${fmtInt(b.top_gap)}</b> vote.`
       : `${esc(name)} còn thiếu <b>${fmtInt(-b.top_gap)}</b> vote để vượt hạng ${top}.`);
     const describe = (r) => r.is_base ? '— mốc —' : r.diff > 0 ? `Hơn ${esc(name)} ${fmtInt(r.diff)} vote`

@@ -55,6 +55,16 @@ class Collector:
             log.exception("Không ghi được meta")
         log.info("Cổng bình chọn: %s -> %s", meta["event_start"], meta["event_end"])
 
+    def save_roster(self):
+        """Trước giờ mở cổng: lưu danh sách nghệ sĩ (chưa lưu số vote vì đều = 0)."""
+        for cat in self.cfg["categories"]:
+            try:
+                rows, _ = self.api.vote_trends(cat)
+                self.store.save_candidates(cat, rows)
+                log.info("[%s] Đã lưu danh sách %d nghệ sĩ", cat, len(rows))
+            except Exception as e:
+                log.warning("[%s] Chưa lưu được danh sách nghệ sĩ: %s", cat, e)
+
     def _flush_pending(self):
         still = []
         for item in self.pending:
@@ -108,6 +118,7 @@ class Collector:
 
     def run_forever(self):
         last_meta = 0.0
+        last_roster = 0.0
         announced = None
         while True:
             if time.time() - last_meta > 3600:
@@ -128,6 +139,11 @@ class Collector:
                         log.exception("on_collected lỗi")
                 self._sleep_to_next_slot()
             elif state == "before":
+                if time.time() - last_roster > 3600:
+                    self.save_roster()
+                    last_roster = time.time()
+                    if self.on_collected:
+                        self.on_collected()
                 self._sleep_to_next_slot()
             else:
                 time.sleep(3600)

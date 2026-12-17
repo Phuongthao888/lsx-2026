@@ -69,6 +69,9 @@ class SqliteStore:
                     ts TEXT NOT NULL, category TEXT NOT NULL, status TEXT NOT NULL,
                     attempts INTEGER, error TEXT);
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE IF NOT EXISTS candidates (
+                    category TEXT NOT NULL, candidate_id TEXT NOT NULL, name TEXT,
+                    PRIMARY KEY (category, candidate_id));
             """)
 
     def _conn(self):
@@ -80,6 +83,11 @@ class SqliteStore:
             c.executemany(
                 "INSERT OR REPLACE INTO snapshots VALUES (?,?,?,?,?,?)",
                 [(t, category, r["candidate_id"], r["name"], r["votes"], r["rank"]) for r in rows])
+
+    def save_candidates(self, category, rows):
+        with self._conn() as c:
+            c.executemany("INSERT OR REPLACE INTO candidates VALUES (?,?,?)",
+                          [(category, r["candidate_id"], r["name"]) for r in rows])
 
     def log_run(self, ts, category, status, attempts, error=""):
         with self._conn() as c:
@@ -133,6 +141,8 @@ class SheetsStore:
                 self.headers[title] = ws.row_values(1) or list(header)
             self.ws[title] = ws
         # Sheet mặc định "Sheet1"/"Trang tính1" không dùng tới: để nguyên, không xoá.
+        cand = self.ws["candidates"].get_all_values()[1:]
+        self.known_candidates = {(r[0], str(r[1])) for r in cand if len(r) >= 2}
 
     def _ensure_columns(self, title, ids):
         header = self.headers[title]
@@ -151,16 +161,21 @@ class SheetsStore:
     def save_snapshot(self, ts, category, rows):
         t = _fmt(ts)
         ids = [r["candidate_id"] for r in rows]
-        known = {(category, cid) for cid in self.headers[f"votes_{category}"][1:]}
-        new_cands = [[category, r["candidate_id"], r["name"]] for r in rows if (category, r["candidate_id"]) not in known]
         for kind, field in (("votes", "votes"), ("rank", "rank")):
             title = f"{kind}_{category}"
             header = self._ensure_columns(title, ids)
             by_id = {r["candidate_id"]: r[field] for r in rows}
             line = [t] + [by_id.get(cid, "") for cid in header[1:]]
             self.ws[title].append_rows([line], value_input_option="RAW", table_range="A1")
-        if new_cands:
-            self.ws["candidates"].append_rows(new_cands, value_input_option="RAW", table_range="A1")
+        self.save_candidates(category, rows)
+
+    def save_candidates(self, category, rows):
+        """Ghi nghệ sĩ mới vào tab `candidates` (đã có thì bỏ qua)."""
+        new = [[category, r["candidate_id"], r["name"]] for r in rows
+               if (category, r["candidate_id"]) not in self.known_candidates]
+        if new:
+            self.ws["candidates"].append_rows(new, value_input_option="RAW", table_range="A1")
+            self.known_candidates.update((category, r[1]) for r in new)
 
     def log_run(self, ts, category, status, attempts, error=""):
         self.ws["runs"].append_rows([[_fmt(ts), category, status, attempts, error]],

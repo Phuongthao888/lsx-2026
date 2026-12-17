@@ -14,12 +14,14 @@ from datetime import datetime
 import pandas as pd
 
 from . import money, stats
+from .api import VoteApi
 from .collector import Collector
 from .config import TS_FMT, now_vn
 from .storage import make_store
 
 log = logging.getLogger("lsx.service")
 RELOAD_SECONDS = 60
+ROSTER_CACHE_SECONDS = 300
 
 
 def records(df):
@@ -50,6 +52,8 @@ class DataService:
         self._cache = {}
         self.collector = None
         self.collector_error = None
+        self._api = None
+        self._roster = {}  # cat -> (time.time(), ts, rows): danh sách lấy trực tiếp khi chưa có snapshot
 
     # ------------------------------------------------------------------ kho dữ liệu
     def store(self):
@@ -135,6 +139,28 @@ class DataService:
     def leaderboard(self, cat, lookback):
         return self._cached(("lb", cat, lookback), lambda: stats.leaderboard(self.df, cat, self.top_n, lookback))
 
+    def live_roster(self, cat):
+        """Danh sách nghệ sĩ + số vote lấy trực tiếp từ API (cache 5 phút), dùng khi kho chưa có snapshot."""
+        hit = self._roster.get(cat)
+        if hit and time.time() - hit[0] < ROSTER_CACHE_SECONDS:
+            return hit[1], hit[2]
+        if self._api is None:
+            self._api = VoteApi(self.cfg)
+            self._api.backoff = [3]  # giao diện: thử lại 1 lần, không chờ lâu
+        rows, _ = self._api.vote_trends(cat)
+        ts = now_vn()
+        self._roster[cat] = (time.time(), ts, rows)
+        return ts, rows
+
+    def _cat_data(self, cat, lookback):
+        """(bảng xếp hạng, dữ liệu của hạng mục, thời điểm xem trước hoặc None)."""
+        d = self.df[self.df["category"] == cat]
+        if not d.empty:
+            return self.leaderboard(cat, lookback), d, None
+        ts, rows = self.live_roster(cat)
+        pdf = stats.prepare(pd.DataFrame([{**r, "ts": ts.strftime(TS_FMT), "category": cat} for r in rows]))
+        return stats.leaderboard(pdf, cat, self.top_n, lookback), pdf, ts
+
     def default_base_id(self, lb):
         want = str(self.cfg.get("baseline_artist", "")).strip().lower()
         hit = lb[lb["name"].str.strip().str.lower() == want]
@@ -160,17 +186,18 @@ class DataService:
 
     # ------------------------------------------------------------------ API: hạng mục
     def category_payload(self, cat, lookback, base_id=None, packages=None):
-        d = self.df[self.df["category"] == cat]
-        if d.empty:
-            return {"empty": True}
-        lb = self.leaderboard(cat, lookback)
+        try:
+            lb, d, preview_ts = self._cat_data(cat, lookback)
+        except Exception as e:
+            log.warning("Không lấy được danh sách nghệ sĩ %s: %s", cat, e)
+            return {"empty": True, "error": str(e)}
         if base_id not in set(lb["candidate_id"]):
             base_id = self.default_base_id(lb)
         hl = self.hours_left()
         cmp, b = stats.compare_to_base(lb, base_id, hl)
         pkgs = packages if packages is not None else self.cfg["pricing"]["packages"]
         g24 = float(lb["tăng 24h"].sum())
-        summary = stats.candidate_summary(self.df, self._base()["hourly_c"], cat)
+        summary = stats.candidate_summary(d, self._base()["hourly_c"], cat)
         rr = money.per_vote_range(pkgs)
         if rr:
             summary["vnd_day_low"] = summary["TB 1 ngày"] * rr[0]
@@ -179,6 +206,7 @@ class DataService:
         top_col = f"so với mốc Top {self.top_n}"
         return {
             "empty": False,
+            "preview": None if preview_ts is None else preview_ts.strftime(TS_FMT),
             "hours_left": hl,
             "metrics": {
                 "total": float(lb["votes"].sum()), "gain_1h": float(lb["tăng 1h"].sum()), "gain_24h": g24,
@@ -216,7 +244,7 @@ class DataService:
             "gaps": records(stats.gap_list(self.df[self.df["category"] == cat], self.interval)
                             .rename(columns={"từ": "from", "đến": "to", "số phút": "minutes"})),
         }
-        if ids:
+        if ids and not self.df.empty:
             h = base["hourly_c"]
             h = h[(h["category"] == cat) & h["candidate_id"].isin(ids)]
             out["artist_hourly"] = records(h[["candidate_id", "name", "bucket", "delta", "status"]])
@@ -228,7 +256,7 @@ class DataService:
         return out
 
     def calc_payload(self, cat, me_id, mode, rival_id, lookback, hours_left, include_own, margin, packages):
-        lb = self.leaderboard(cat, lookback)
+        lb, _, _ = self._cat_data(cat, lookback)
         res = money.plan_target(lb, me_id, mode, rival_id, self.top_n, hours_left, include_own, margin)
         res["combo_safe"] = money.cheapest_combo(packages, res["need_safe"])
         res["combo_now"] = money.cheapest_combo(packages, res["need_now"])

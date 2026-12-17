@@ -47,6 +47,8 @@ def intervals(df, interval_min):
 def gap_list(df, interval_min):
     """Các khoảng mất dữ liệu theo hạng mục (dựa trên thời điểm snapshot)."""
     rows = []
+    if df.empty:
+        return pd.DataFrame(rows, columns=["category", "từ", "đến", "số phút"])
     for cat, g in df.groupby("category"):
         ts = pd.Series(sorted(g["ts"].unique()))
         d = ts.diff().dt.total_seconds() / 60
