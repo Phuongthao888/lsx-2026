@@ -42,7 +42,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 templates = Jinja2Templates(directory=str(ROOT / "templates"))
 templates.env.globals.update(app_name=APP_NAME, asset=lambda p: f"/static/{p}?v={ASSET_VERSION}")
 
-OPEN_PATHS = ("/api/health", "/static/", "/favicon.ico")
+OPEN_PATHS = ("/api/health", "/health", "/static/", "/favicon.ico")
 
 
 def _basic_ok(request, password):
@@ -83,9 +83,10 @@ def favicon():
     return Response(status_code=204)
 
 
-@app.get("/api/health")
+@app.api_route("/api/health", methods=["GET", "HEAD"])
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health():
-    """Dùng cho UptimeRobot: nhẹ, không cần mật khẩu, không đọc kho dữ liệu."""
+    """Dùng cho UptimeRobot (GET hoặc HEAD): nhẹ, không cần mật khẩu, không đọc kho dữ liệu."""
     return svc.health()
 
 
