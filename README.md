@@ -1,9 +1,9 @@
 # Theo dõi bình chọn Làn Sóng Xanh 2026
 
-Tool theo dõi số vote công khai tại <https://lansongxanh.1vote.vn/> cho 2 hạng mục **Nam** và **Nữ ca sĩ/rapper được yêu thích nhất (vòng 1)**. Tool làm 4 việc: lưu snapshot mỗi 5 phút, thống kê vote tăng theo giờ và theo ngày, quy đổi ra tiền (giá trị ước tính), và tính chi phí để vượt đối thủ hoặc vào Top 10.
+Tool theo dõi số vote công khai tại <https://lansongxanh.1vote.vn/> cho 2 hạng mục **Nam** và **Nữ ca sĩ/rapper được yêu thích nhất (vòng 1)**. Tool làm 4 việc: lưu snapshot định kỳ (mặc định 5 phút, đổi được ở `/admin`), thống kê vote tăng theo giờ và theo ngày, quy đổi ra tiền (giá trị ước tính), và tính chi phí để vượt đối thủ hoặc vào Top 10.
 
 > Tool **chỉ đọc** dữ liệu công khai. Tool không vote, không đăng nhập, không tạo tài khoản.
-> Lưu ý: Điều khoản sử dụng của Eventista (mục (i)) cấm tải nội dung bằng công cụ tự động. Bạn đã chọn chấp nhận rủi ro này. Tool chỉ gửi 2 request mỗi 5 phút.
+> Lưu ý: Điều khoản sử dụng của Eventista (mục (i)) cấm tải nội dung bằng công cụ tự động. Bạn đã chọn chấp nhận rủi ro này. Tool chỉ gửi 2 request mỗi chu kỳ (mặc định 5 phút).
 
 Yêu cầu gốc của dự án nằm ở [docs/yeu-cau.md](docs/yeu-cau.md).
 
@@ -28,7 +28,7 @@ collect.py          Chạy riêng collector (không có web)
 config.yaml         Cấu hình: hạng mục, chu kỳ, kho lưu trữ, BẢNG GIÁ GÓI VOTE
 lsx/api.py          Gọi API, tự thử lại khi lỗi mạng
 lsx/storage.py      Lưu trữ: SQLite (local) hoặc Google Sheets (Render)
-lsx/collector.py    Vòng lặp 5 phút, ghi log, đánh dấu lượt lỗi
+lsx/collector.py    Vòng lặp theo chu kỳ, ghi log, đánh dấu lượt lỗi
 lsx/stats.py        Thống kê: vote tăng, theo giờ/ngày, trung bình, giờ cao điểm, khoảng cách
 lsx/money.py        Quy ra tiền, tổ hợp gói rẻ nhất, dự báo đến hạn
 lsx/service.py      Giữ dữ liệu trong RAM, tính sẵn thống kê, chạy collector nền
@@ -74,6 +74,7 @@ cp .env.example .env    # rồi mở .env điền giá trị
 | `GSHEET_URL` | Link Google Sheet, dán nguyên link hoặc chỉ ID |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Đường dẫn file service account |
 | `APP_PASSWORD` | Mật khẩu vào dashboard (để trống thì không hỏi) |
+| `ADMIN_PASSWORD` | Mật khẩu trang `/admin` (để trống thì `/admin` bị khoá) |
 
 Biến môi trường đặt sẵn trên máy, hoặc trên Render, sẽ được ưu tiên hơn file `.env`.
 
@@ -99,6 +100,7 @@ Trên Render chỉ có 1 Web Service, lệnh khởi động là `python main.py`
 3. Trên Render chọn **New → Blueprint**, chọn repo. Render đọc `render.yaml` (region Singapore, gói Free) và hỏi bạn các giá trị:
    - `GSHEET_URL`: link của sheet ở bước 1. Render không đọc file `.env`, nên phải nhập giá trị này tại đây.
    - `APP_PASSWORD`: mật khẩu vào dashboard. Để trống thì ai có link cũng xem được.
+   - `ADMIN_PASSWORD`: mật khẩu trang `/admin`. Để trống thì không ai vào được `/admin`.
 4. **Khoá service account**, chọn **một** trong hai cách:
    - **Cách dễ**: vào Environment, đặt biến `GOOGLE_SERVICE_ACCOUNT_JSON` bằng **toàn bộ nội dung** file `service_account.json`.
    - Hoặc vào **Environment → Secret Files → Add**, đặt tên file **đúng** là `service_account.json` rồi dán nội dung file vào. Render đặt file ở `/etc/secrets/service_account.json`.
@@ -130,15 +132,29 @@ Gói Free có 750 giờ mỗi tháng, đủ cho 1 service chạy 24/7. Khi Rende
 - **Nghệ sĩ làm mốc so sánh** (ô chọn ngay dưới tiêu đề): mặc định là **LYHAN** (đổi mặc định ở `baseline_artist` trong `config.yaml`). Có thể chọn bất kỳ nghệ sĩ nào. Mỗi hạng mục nhớ mốc riêng, kể cả khi chuyển qua lại trên navbar.
 - Tab **So sánh với &lt;mốc&gt;** gồm:
   - Hạng của mốc, khoảng cách tới Top 1, tới người ngay trên, tới người ngay dưới, so với mốc Top 10.
-  - Bảng chênh lệch vote giữa mốc và từng nghệ sĩ khác, khoảng cách thay đổi trong 1 giờ qua, và dự kiến sau bao nhiêu giờ thì bắt kịp nhau.
+  - Bảng chênh lệch vote giữa mốc và từng nghệ sĩ khác: **▲ +số màu xanh** nghĩa là nghệ sĩ đó đang **hơn** mốc, **▼ −số màu đỏ** nghĩa là đang **kém** mốc. Bảng còn có khoảng cách thay đổi trong 1 giờ qua, và dự kiến sau bao nhiêu giờ thì bắt kịp nhau.
   - Biểu đồ chênh lệch.
 - Máy tính chi phí và biểu đồ so sánh nghệ sĩ mặc định chọn sẵn nghệ sĩ làm mốc.
-- Footer ghi tác giả và nhà tài trợ, sửa ở mục `footer` trong `config.yaml`.
+- Footer ghi nhà tài trợ, sửa ở mục `footer` trong `config.yaml`.
+
+## Trang quản trị `/admin` (đổi chu kỳ cập nhật)
+
+Mặc định hệ thống lấy số vote **mỗi 5 phút** (`poll_interval_minutes` trong `config.yaml`). Muốn đổi thì vào `https://<địa-chỉ>/admin`, đăng nhập bằng `ADMIN_PASSWORD` (tên đăng nhập gõ gì cũng được), chọn số giây hoặc số phút rồi bấm **Lưu**.
+
+- Chu kỳ mới có hiệu lực **ngay**, không cần khởi động lại. Chu kỳ được lưu vào sheet, nên deploy lại cũng không mất.
+- Chu kỳ cho phép từ **30 giây đến 60 phút**.
+- Khi bạn gõ số, trang tính luôn tác động lên giới hạn Google Sheets và cảnh báo nếu chu kỳ quá ngắn:
+  - **Lượt ghi**: Google cho khoảng **60 lượt ghi mỗi phút** cho mỗi service account. Mỗi lượt thu thập ghi 6 request (2 hạng mục × 3), nên 30 giây là 12 lượt/phút, vẫn an toàn.
+  - **Số ô**: mỗi file tối đa **10 triệu ô**. Mỗi lượt thêm khoảng 220 ô. Chạy 30 giây suốt 8 ngày còn lại sẽ thêm khoảng 5 triệu ô, gần chạm giới hạn. Trang sẽ báo nếu dự kiến vượt.
+  - **Chặn IP**: gọi 1VOTE dày hơn 1 phút làm tăng nguy cơ bị chặn.
+  - **RAM**: gói Free trên Render chỉ có 512 MB.
+- Trang cũng gợi ý chu kỳ ngắn nhất nên dùng và giữ lịch sử các lần đổi. Đề xuất: **1–2 phút** trong lúc cao điểm, **5 phút** cho ngày thường.
+- Người xem dashboard **không** tốn lượt đọc sheet, vì dữ liệu được giữ trong RAM. Dashboard tự làm mới theo chu kỳ, nhanh nhất 15 giây một lần.
 
 ## Cách tính
 
 - **Vote tăng** = chênh lệch tổng vote giữa 2 snapshot liên tiếp. Vote tăng được tính vào giờ của snapshot sau.
-- **Mất dữ liệu**: nếu 2 snapshot cách nhau hơn 7,5 phút (1,5 × chu kỳ) thì khoảng đó bị đánh dấu. Giờ hoặc ngày không có snapshot nào sẽ **để trống, không tính là 0**. Tab *Tình trạng thu thập* liệt kê các khoảng mất dữ liệu và các lượt lỗi.
+- **Mất dữ liệu**: nếu 2 snapshot cách nhau hơn 1,5 × chu kỳ đang áp dụng lúc đó (mặc định 5 phút → 7,5 phút) thì khoảng đó bị đánh dấu. Giờ hoặc ngày không có snapshot nào sẽ **để trống, không tính là 0**. Tab *Tình trạng thu thập* liệt kê các khoảng mất dữ liệu và các lượt lỗi.
 - **TB 1 giờ** = (vote hiện tại − vote lúc bắt đầu theo dõi) / số giờ theo dõi. **TB 1 ngày** = TB 1 giờ × 24.
 - **Giờ cao điểm**: giờ có vote tăng nhiều nhất, chỉ xét những giờ đủ dữ liệu. Biểu đồ "Khung giờ cao điểm" là trung bình theo khung giờ 0–23h.
 - **Quy ra tiền (giá trị ước tính)**: vote tăng × giá mỗi vote. Mức thấp tính theo gói rẻ nhất, mức cao theo gói đắt nhất. Vì có vote miễn phí trên app 1Zone, số tiền thật có thể thấp hơn.

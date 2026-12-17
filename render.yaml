@@ -17,6 +17,8 @@ services:
         sync: false
       - key: APP_PASSWORD
         sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
       # Khoá service account: hoặc dán NỘI DUNG JSON vào biến này,
       # hoặc thêm Secret File tên "service_account.json" (đường dẫn bên dưới)
       - key: GOOGLE_SERVICE_ACCOUNT_JSON

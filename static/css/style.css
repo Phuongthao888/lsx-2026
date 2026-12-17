@@ -44,7 +44,7 @@ button, input, select { font: inherit; color: inherit; }
 .ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .muted { color: var(--text-muted); }
-.pos { color: var(--success); } .neg { color: var(--danger); }
+.pos { color: var(--success); font-weight: 600; } .neg { color: var(--danger); font-weight: 600; }
 
 /* ---------- Header + navbar ---------- */
 .app-header { position: sticky; top: 0; z-index: 20; background: var(--header-bg); color: var(--header-text); border-bottom: 1px solid #1e293b; }

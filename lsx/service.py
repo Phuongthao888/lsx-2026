@@ -1,8 +1,9 @@
 """Lớp dữ liệu cho web: giữ snapshot trong RAM, tính sẵn thống kê, chạy collector nền.
 
-Dữ liệu chỉ được đọc lại từ kho (SQLite / Google Sheets) khi:
-- collector trong cùng tiến trình vừa ghi xong 1 lượt, hoặc
-- quá RELOAD_SECONDS (trường hợp collector chạy ở tiến trình khác, vd `python collect.py`).
+Đọc toàn bộ kho (SQLite / Google Sheets) chỉ khi khởi động hoặc bấm "Tải lại".
+- Collector chạy trong cùng tiến trình: mỗi lượt mới được THÊM THẲNG vào RAM, không đọc lại kho
+  (chu kỳ ngắn mà đọc lại cả sheet mỗi lần sẽ rất chậm và tốn quota).
+- Collector chạy tiến trình khác (`python collect.py`): đọc lại kho sau mỗi chu kỳ (tối thiểu 60 giây).
 """
 import io
 import json
@@ -15,13 +16,18 @@ import pandas as pd
 
 from . import money, stats
 from .api import VoteApi
-from .collector import Collector
+from .collector import MAX_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS, Collector
 from .config import TS_FMT, now_vn
 from .storage import make_store
 
 log = logging.getLogger("lsx.service")
 RELOAD_SECONDS = 60
 ROSTER_CACHE_SECONDS = 300
+
+# Giới hạn Google Sheets API (theo tài liệu Google, có thể thay đổi):
+SHEET_CELL_LIMIT = 10_000_000          # ô / file
+SHEET_WRITE_PER_MIN = 60               # request ghi / phút / người dùng (service account)
+SHEET_READ_PER_MIN = 60                # request đọc / phút / người dùng
 
 
 def records(df):
@@ -38,7 +44,8 @@ def records(df):
 class DataService:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.interval = int(cfg.get("poll_interval_minutes", 5))
+        self.default_interval = int(cfg.get("poll_interval_minutes", 5)) * 60
+        self.inprocess = False  # collector chạy trong tiến trình web?
         self.top_n = int(cfg.get("top_n", 10))
         self._lock = threading.RLock()
         self._store = None
@@ -69,11 +76,18 @@ class DataService:
     def mark_stale(self):
         self.stale = True
 
+    def _needs_reload(self):
+        if self.stale:
+            return True
+        if self.inprocess:
+            return False
+        return time.time() - self.loaded_at > max(RELOAD_SECONDS, self.interval_seconds())
+
     def ensure_fresh(self):
-        if not self.stale and time.time() - self.loaded_at < RELOAD_SECONDS:
+        if not self._needs_reload():
             return
         with self._lock:
-            if not self.stale and time.time() - self.loaded_at < RELOAD_SECONDS:
+            if not self._needs_reload():
                 return
             try:
                 s = self.store()
@@ -92,6 +106,57 @@ class DataService:
                 self.loaded_at = time.time()
                 self.stale = False
 
+    def on_collected(self, saved, runs):
+        """Collector trong tiến trình vừa xong 1 lượt: thêm thẳng vào RAM."""
+        if self.loaded_at == 0:
+            self.stale = True  # chưa nạp lần nào -> lần sau nạp đủ từ kho
+            return
+        with self._lock:
+            new = [{"ts": ts.strftime(TS_FMT), "category": cat, **r} for ts, cat, rows in saved for r in rows]
+            if new:
+                add = stats.prepare(pd.DataFrame(new))
+                self.df = (add if self.df.empty else pd.concat([self.df, add], ignore_index=True)
+                           .sort_values(["category", "candidate_id", "ts"]).reset_index(drop=True))
+            if runs:
+                add = pd.DataFrame([[a.strftime(TS_FMT) if hasattr(a, "strftime") else a, b, c, d, e]
+                                    for a, b, c, d, e in runs], columns=["ts", "category", "status", "attempts", "error"])
+                self.runs = pd.concat([self.runs, add], ignore_index=True) if len(self.runs) else add
+            self.version += 1
+            self._cache.clear()
+
+    # ------------------------------------------------------------------ chu kỳ thu thập
+    def interval_seconds(self):
+        v = self.meta.get("poll_interval_seconds")
+        try:
+            return int(float(v)) if v else self.default_interval
+        except ValueError:
+            return self.default_interval
+
+    def interval_history(self):
+        try:
+            return [(datetime.strptime(t, TS_FMT), int(sec)) for t, sec in json.loads(self.meta.get("interval_history", "[]"))]
+        except (ValueError, TypeError):
+            return []
+
+    def schedule(self):
+        return stats.Schedule(self.default_interval, self.interval_history())
+
+    def set_interval(self, seconds):
+        seconds = int(seconds)
+        if not MIN_INTERVAL_SECONDS <= seconds <= MAX_INTERVAL_SECONDS:
+            raise ValueError(f"Chu kỳ phải từ {MIN_INTERVAL_SECONDS} đến {MAX_INTERVAL_SECONDS} giây")
+        hist = [[t.strftime(TS_FMT), sec] for t, sec in self.interval_history()]
+        hist.append([now_vn().strftime(TS_FMT), seconds])
+        upd = {"poll_interval_seconds": str(seconds), "interval_history": json.dumps(hist[-200:])}
+        self.store().set_meta(upd)
+        with self._lock:
+            self.meta.update(upd)
+            self.version += 1
+            self._cache.clear()
+        if self.collector:
+            self.collector.wake.set()
+        log.info("Admin đổi chu kỳ thu thập thành %d giây", seconds)
+
     def _cached(self, key, fn):
         k = (self.version, key)
         if k not in self._cache:
@@ -104,7 +169,8 @@ class DataService:
             while True:
                 try:
                     store = make_store(self.cfg)  # kết nối riêng cho luồng collector
-                    self.collector = Collector(self.cfg, store, on_collected=self.mark_stale)
+                    self.collector = Collector(self.cfg, store, on_collected=self.on_collected,
+                                               interval_provider=self.interval_seconds)
                     self.collector_error = None
                     self.collector.run_forever()
                 except Exception as e:
@@ -112,6 +178,7 @@ class DataService:
                     log.error("Collector lỗi, thử lại sau 60 giây: %s", e)
                     time.sleep(60)
 
+        self.inprocess = True
         threading.Thread(target=loop, name="collector", daemon=True).start()
 
     # ------------------------------------------------------------------ thời gian sự kiện
@@ -126,13 +193,13 @@ class DataService:
     # ------------------------------------------------------------------ tính toán (có cache)
     def _base(self):
         def build():
-            iv = stats.intervals(self.df, self.interval)
+            iv = stats.intervals(self.df, self.schedule())
             return {
                 "iv": iv,
-                "hourly_c": stats.bucketed(iv, "h", self.interval, True),
-                "hourly_cat": stats.bucketed(iv, "h", self.interval, False),
-                "daily_c": stats.bucketed(iv, "D", self.interval, True),
-                "daily_cat": stats.bucketed(iv, "D", self.interval, False),
+                "hourly_c": stats.bucketed(iv, "h", True),
+                "hourly_cat": stats.bucketed(iv, "h", False),
+                "daily_c": stats.bucketed(iv, "D", True),
+                "daily_cat": stats.bucketed(iv, "D", False),
             }
         return self._cached("base", build)
 
@@ -174,7 +241,7 @@ class DataService:
             "categories": cats,
             "event_start": start.strftime(TS_FMT), "event_end": end.strftime(TS_FMT),
             "now": now_vn().strftime(TS_FMT),
-            "top_n": self.top_n, "interval": self.interval,
+            "top_n": self.top_n, "interval_seconds": self.interval_seconds(),
             "baseline_artist": self.cfg.get("baseline_artist", ""),
             "lookback_default": int(self.cfg["calculator"].get("lookback_hours", 6)),
             "margin_default": int(self.cfg["calculator"].get("safety_margin_percent", 5)),
@@ -241,7 +308,7 @@ class DataService:
             "hourly": records(hc[["bucket", "delta", "status"]]),
             "daily": records(dc[["bucket", "delta", "status"]]),
             "profile": records(stats.hour_of_day_profile(hc).rename(columns={"giờ": "hour", "TB vote": "avg", "số ngày": "days"})),
-            "gaps": records(stats.gap_list(self.df[self.df["category"] == cat], self.interval)
+            "gaps": records(stats.gap_list(self.df[self.df["category"] == cat], self.schedule())
                             .rename(columns={"từ": "from", "đến": "to", "số phút": "minutes"})),
         }
         if ids and not self.df.empty:
@@ -269,7 +336,7 @@ class DataService:
                "store_error": self.store_error, "collector_error": self.collector_error,
                "collector_state": getattr(self.collector, "state", None),
                "collector_last_error": getattr(self.collector, "last_error", None),
-               "storage": self.cfg["storage"]["backend"], "interval": self.interval}
+               "storage": self.cfg["storage"]["backend"], "interval_seconds": self.interval_seconds()}
         if not r.empty:
             r["ts"] = pd.to_datetime(r["ts"])
             ok = r[r["status"] == "ok"]
@@ -277,7 +344,7 @@ class DataService:
                        last_run=r["ts"].max().strftime(TS_FMT),
                        last_ok=None if ok.empty else ok["ts"].max().strftime(TS_FMT),
                        recent_errors=records(r[r["status"] != "ok"].sort_values("ts", ascending=False).head(100)))
-        out["gaps"] = records(stats.gap_list(self.df, self.interval)
+        out["gaps"] = records(stats.gap_list(self.df, self.schedule())
                               .rename(columns={"từ": "from", "đến": "to", "số phút": "minutes"}))
         return out
 
@@ -287,6 +354,50 @@ class DataService:
                 "collector": getattr(c, "state", None) or ("lỗi" if self.collector_error else "không chạy"),
                 "last_ok": c.last_ok.strftime(TS_FMT) if c and c.last_ok else None,
                 "error": self.collector_error or self.store_error}
+
+    # ------------------------------------------------------------------ API: admin
+    def admin_payload(self):
+        """Số liệu để trang /admin ước tính tác động của chu kỳ (tính phía trình duyệt khi gõ)."""
+        cats = list(self.cfg["categories"])
+        n_cands = {}
+        for c in cats:
+            d = self.df[self.df["category"] == c]
+            if len(d):
+                n_cands[c] = int(d["candidate_id"].nunique())
+            else:
+                try:
+                    n_cands[c] = len(self.live_roster(c)[1])
+                except Exception:
+                    n_cands[c] = 100
+        runs_per_cat = {c: int(self.df.loc[self.df["category"] == c, "ts"].nunique()) for c in cats}
+        sheets = self.cfg["storage"]["backend"] == "gsheets"
+        # Mỗi lượt / hạng mục: 1 dòng votes + 1 dòng rank (mỗi dòng = số nghệ sĩ + 1 ô) + 1 dòng runs (5 ô)
+        cells_per_run = sum(2 * (n_cands[c] + 1) + 5 for c in cats)
+        cells_now = (sum(2 * (n_cands[c] + 1) * runs_per_cat[c] for c in cats) + 5 * len(self.runs)
+                     + 3 * sum(n_cands.values()) + 50)
+        start, end = self.event_times()
+        now = now_vn()
+        remaining_h = max((end - max(now, start)).total_seconds() / 3600, 0)
+        c = self.collector
+        durs = sorted(c.durations) if c and c.durations else []
+        return {
+            "interval_seconds": self.interval_seconds(),
+            "default_seconds": self.default_interval,
+            "history": [[t.strftime(TS_FMT), sec] for t, sec in self.interval_history()],
+            "min_seconds": MIN_INTERVAL_SECONDS, "max_seconds": MAX_INTERVAL_SECONDS,
+            "storage": self.cfg["storage"]["backend"], "sheets": sheets,
+            "categories": len(cats), "candidates": sum(n_cands.values()),
+            "cells_per_run": cells_per_run, "cells_now": cells_now, "cell_limit": SHEET_CELL_LIMIT,
+            "writes_per_run": 3 * len(cats), "write_quota_per_min": SHEET_WRITE_PER_MIN,
+            "read_quota_per_min": SHEET_READ_PER_MIN,
+            "api_requests_per_run": len(cats),
+            "remaining_hours": remaining_h,
+            "rows_in_memory": int(len(self.df)),
+            "run_seconds_median": durs[len(durs) // 2] if durs else None,
+            "run_seconds_max": durs[-1] if durs else None,
+            "collector_inprocess": self.inprocess,
+            "event_start": start.strftime(TS_FMT), "event_end": end.strftime(TS_FMT),
+        }
 
     # ------------------------------------------------------------------ xuất file
     def export_frames(self):

@@ -1,5 +1,11 @@
-"""Vòng lặp thu thập: mỗi `poll_interval_minutes` lưu một snapshot cho từng hạng mục."""
+"""Vòng lặp thu thập: mỗi chu kỳ lưu một snapshot cho từng hạng mục.
+
+Chu kỳ mặc định lấy từ config (`poll_interval_minutes`), có thể đổi lúc đang chạy ở trang /admin
+(lưu vào meta `poll_interval_seconds`, collector nhận ngay qua `wake`).
+"""
+import collections
 import logging
+import threading
 import time
 from datetime import datetime, timedelta
 from logging.handlers import RotatingFileHandler
@@ -25,16 +31,29 @@ def setup_logging():
         root.addHandler(sh)
 
 
+MIN_INTERVAL_SECONDS = 30
+MAX_INTERVAL_SECONDS = 3600
+
+
+def clamp_interval(seconds):
+    return int(min(max(int(seconds), MIN_INTERVAL_SECONDS), MAX_INTERVAL_SECONDS))
+
+
 class Collector:
-    def __init__(self, cfg, store, api=None, on_collected=None):
+    def __init__(self, cfg, store, api=None, on_collected=None, interval_provider=None):
         self.cfg = cfg
-        self.on_collected = on_collected  # gọi sau mỗi lượt thu thập (web dùng để nạp lại dữ liệu)
+        # on_collected(saved, runs): gọi sau mỗi lượt; saved = [(ts, cat, rows)], runs = [(ts, cat, status, attempts, error)]
+        self.on_collected = on_collected
+        self.interval_provider = interval_provider  # hàm trả về số giây; None = đọc meta trong kho
+        self.wake = threading.Event()  # set() để collector tính lại chu kỳ ngay
+        self.durations = collections.deque(maxlen=20)  # thời gian mỗi lượt (giây)
+        self._meta_interval = (0.0, None)
         self.state = "khởi động"
         self.last_ok = None
         self.last_error = None
         self.store = store
         self.api = api or VoteApi(cfg)
-        self.interval = int(cfg.get("poll_interval_minutes", 5)) * 60
+        self.default_interval = int(cfg.get("poll_interval_minutes", 5)) * 60
         self.start = datetime.strptime(cfg["event_start_fallback"], TS_FMT)
         self.end = datetime.strptime(cfg["event_end_fallback"], TS_FMT)
         self.pending = []  # snapshot đã lấy được nhưng ghi vào kho bị lỗi -> ghi lại lượt sau
@@ -65,18 +84,35 @@ class Collector:
             except Exception as e:
                 log.warning("[%s] Chưa lưu được danh sách nghệ sĩ: %s", cat, e)
 
+    def current_interval(self):
+        """Chu kỳ hiện tại (giây)."""
+        if self.interval_provider:
+            return clamp_interval(self.interval_provider())
+        checked, val = self._meta_interval
+        if time.time() - checked > 60 or self.wake.is_set():
+            try:
+                val = self.store.get_meta().get("poll_interval_seconds")
+            except Exception:
+                pass
+            self._meta_interval = (time.time(), val)
+        return clamp_interval(val or self.default_interval)
+
     def _flush_pending(self):
         still = []
         for item in self.pending:
             try:
                 self.store.save_snapshot(*item)
-                self.store.log_run(item[0], item[1], "ok", 1, "ghi bù sau lỗi lưu trữ")
+                self._safe_log_run(item[0], item[1], "ok", 1, "ghi bù sau lỗi lưu trữ")
+                self._saved.append(item)
             except Exception as e:
                 log.warning("Ghi bù vẫn lỗi: %s", e)
                 still.append(item)
         self.pending = still
 
     def collect_once(self):
+        """Lấy 1 lượt cho mọi hạng mục. Trả về (saved, runs) của lượt này."""
+        started = time.time()
+        self._saved, self._runs = [], []
         self._flush_pending()
         for cat in self.cfg["categories"]:
             ts = now_vn()
@@ -90,14 +126,19 @@ class Collector:
             try:
                 self.store.save_snapshot(ts, cat, rows)
                 self._safe_log_run(ts, cat, "ok", attempts, "")
+                self._saved.append((ts, cat, rows))
                 self.last_ok = ts
                 log.info("[%s] %s: %d nghệ sĩ, tổng %d vote", cat, ts, len(rows), sum(r["votes"] for r in rows))
             except Exception as e:
                 log.exception("[%s] Lỗi ghi lưu trữ, sẽ ghi bù", cat)
                 self.last_error = f"{ts:%H:%M %d/%m} {cat}: lỗi ghi lưu trữ: {e}"
                 self.pending.append((ts, cat, rows))
+        self.durations.append(time.time() - started)
+        return self._saved, self._runs
 
     def _safe_log_run(self, *args):
+        if hasattr(self, "_runs"):
+            self._runs.append(args)
         try:
             self.store.log_run(*args)
         except Exception:
@@ -113,8 +154,14 @@ class Collector:
         return "during"
 
     def _sleep_to_next_slot(self):
-        # Canh theo mốc tròn 5 phút (…:00, :05, :10…), lệch 3 giây cho chắc.
-        time.sleep(self.interval - (time.time() % self.interval) + 3)
+        """Ngủ tới mốc tròn của chu kỳ (vd 5 phút: …:00, :05…). Đổi chu kỳ ở /admin sẽ đánh thức ngay."""
+        while True:
+            interval = self.current_interval()
+            wait = interval - (time.time() % interval) + (3 if interval >= 120 else 1)
+            self.wake.clear()
+            if not self.wake.wait(wait):
+                return
+            log.info("Chu kỳ thu thập đổi thành %d giây", self.current_interval())
 
     def run_forever(self):
         last_meta = 0.0
@@ -131,10 +178,10 @@ class Collector:
                                             "after": "đã đóng cổng, ngừng thu thập"}[state])
                 announced = state
             if state == "during":
-                self.collect_once()
+                saved, runs = self.collect_once()
                 if self.on_collected:
                     try:
-                        self.on_collected()
+                        self.on_collected(saved, runs)
                     except Exception:
                         log.exception("on_collected lỗi")
                 self._sleep_to_next_slot()
@@ -142,8 +189,6 @@ class Collector:
                 if time.time() - last_roster > 3600:
                     self.save_roster()
                     last_roster = time.time()
-                    if self.on_collected:
-                        self.on_collected()
                 self._sleep_to_next_slot()
             else:
                 time.sleep(3600)

@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex">
+  <script>
+    (() => {
+      let saved = null;
+      try { saved = localStorage.getItem('lsx-theme'); } catch (e) {}
+      const preferred = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      document.documentElement.dataset.theme = saved || preferred;
+    })();
+  </script>
+  <link rel="icon" type="image/svg+xml" href="{{ asset('favicon.svg') }}">
+  <title>Quản trị · {{ app_name }}</title>
+  <link rel="stylesheet" href="{{ asset('css/style.css') }}">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-chart" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></symbol>
+  </svg>
+
+  <header class="app-header">
+    <div class="header-inner">
+      <a class="brand" href="/">
+        <span class="brand-logo"><svg class="ic"><use href="#i-chart"/></svg></span>
+        <span class="brand-text"><strong>LSX 2026</strong><small>Quản trị</small></span>
+      </a>
+      <nav class="navbar"><a class="nav-link" href="/" style="display:flex;align-items:center;text-decoration:none">← Về dashboard</a></nav>
+      <div class="header-actions">
+        <button type="button" class="header-btn" id="themeToggle" aria-label="Đổi giao diện sáng / tối">
+          <svg class="ic theme-icon-light"><use href="#i-sun"/></svg>
+          <svg class="ic theme-icon-dark"><use href="#i-moon"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="page-head">
+      <div>
+        <h1>Chu kỳ cập nhật dữ liệu</h1>
+        <p class="page-sub">Đổi bao lâu hệ thống lấy số vote một lần. Có hiệu lực ngay, không cần khởi động lại.</p>
+      </div>
+    </div>
+
+    <div id="alerts"></div>
+
+    <div class="stats" id="currentStats"></div>
+
+    <div class="card">
+      <div class="card-head"><h2>Đặt chu kỳ mới</h2></div>
+      <div class="card-body">
+        <div class="controls" style="align-items:flex-end">
+          <label class="field"><span>Giá trị</span><input class="input" id="value" type="number" min="1" step="1" style="width:140px"></label>
+          <label class="field"><span>Đơn vị</span>
+            <select class="select" id="unit" style="min-width:120px"><option value="1">giây</option><option value="60">phút</option></select></label>
+          <button class="btn btn-primary" id="saveBtn" type="button">Lưu chu kỳ</button>
+        </div>
+        <div class="chips" style="margin-top:12px" id="presets"></div>
+        <p class="note" id="recommend"></p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Ước tính với chu kỳ đang chọn</h2><span class="muted" id="estFor"></span></div>
+      <div class="table-wrap"><table class="data" id="estTable"></table></div>
+    </div>
+    <p class="note">
+      Giới hạn Google Sheets (theo tài liệu Google, có thể thay đổi): tối đa <b>10 triệu ô</b> mỗi file;
+      khoảng <b>60 lượt ghi</b> và <b>60 lượt đọc mỗi phút</b> cho mỗi service account (300/phút cho cả project).
+      Vượt quota thì Google trả lỗi 429 và lượt đó bị mất dữ liệu.
+      Dashboard giữ dữ liệu trong RAM nên người xem không tốn lượt đọc sheet.
+    </p>
+
+    <div class="card">
+      <div class="card-head"><h2>Lịch sử thay đổi chu kỳ</h2></div>
+      <div class="table-wrap"><table class="data" id="histTable"></table></div>
+    </div>
+  </main>
+
+  <footer class="app-footer">
+    Nhà tài trợ: <b>{{ footer.get('sponsor', '') }}</b>
+  </footer>
+
+  <script src="{{ asset('js/admin.js') }}"></script>
+</body>
+</html>

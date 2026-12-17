@@ -1,6 +1,7 @@
 """Thống kê từ snapshot. Vote tăng = chênh lệch giữa 2 snapshot liên tiếp.
 
 Nguyên tắc với dữ liệu thiếu:
+- Chu kỳ thu thập có thể đổi giữa chừng (trang /admin) => dùng `Schedule` để biết chu kỳ tại từng thời điểm.
 - Khoảng giữa 2 snapshot dài hơn GAP_FACTOR x chu kỳ => đánh dấu `gap=True`
   (vote tăng trong khoảng đó vẫn là số thật, nhưng không biết rơi vào giờ nào).
 - Giờ/ngày không có snapshot nào => giá trị trống (NaN), KHÔNG tính là 0.
@@ -14,6 +15,28 @@ ST_OK = "đủ dữ liệu"
 ST_GAP = "có khoảng mất dữ liệu"
 ST_PARTIAL = "chưa trọn"
 ST_NONE = "không có dữ liệu"
+
+
+class Schedule:
+    """Chu kỳ thu thập theo thời gian: `history` = [(thời điểm đổi, số giây), ...]."""
+
+    def __init__(self, default_seconds, history=()):
+        h = sorted((pd.Timestamp(t), float(sec)) for t, sec in history)
+        self.default = float(default_seconds)
+        self.times = np.array([t.to_datetime64() for t, _ in h], dtype="datetime64[ns]")
+        self.secs = np.array([sec for _, sec in h], dtype=float)
+
+    def minutes_at(self, ts):
+        v = pd.to_datetime(pd.Series(ts)).values.astype("datetime64[ns]")
+        if len(self.times) == 0:
+            return np.full(len(v), self.default / 60)
+        i = np.searchsorted(self.times, v, side="right") - 1
+        return np.where(i >= 0, self.secs[np.maximum(i, 0)], self.default) / 60
+
+
+def as_schedule(x):
+    """Nhận Schedule hoặc số phút (tương thích cách gọi cũ)."""
+    return x if isinstance(x, Schedule) else Schedule(float(x) * 60)
 
 
 def prepare(snap):
@@ -32,51 +55,59 @@ def names(df):
     return (df.sort_values("ts").groupby(["category", "candidate_id"])["name"].last().rename("name").reset_index())
 
 
-def intervals(df, interval_min):
+def intervals(df, schedule):
     """Mỗi dòng = 1 khoảng giữa 2 snapshot liên tiếp của 1 nghệ sĩ."""
+    sched = as_schedule(schedule)
     if df.empty:
         return pd.DataFrame(columns=["category", "candidate_id", "ts", "prev_ts", "delta", "minutes", "gap"])
     g = df.groupby(["category", "candidate_id"], sort=False)
     out = df.assign(prev_ts=g["ts"].shift(), prev_votes=g["votes"].shift()).dropna(subset=["prev_ts"]).copy()
     out["delta"] = out["votes"] - out["prev_votes"]
     out["minutes"] = (out["ts"] - out["prev_ts"]).dt.total_seconds() / 60
-    out["gap"] = out["minutes"] > interval_min * GAP_FACTOR
+    # Chu kỳ "mong đợi" = chu kỳ lớn hơn giữa 2 đầu khoảng (tránh báo nhầm lúc vừa đổi chu kỳ)
+    expected = np.maximum(sched.minutes_at(out["prev_ts"]), sched.minutes_at(out["ts"]))
+    out["gap"] = out["minutes"].to_numpy() > expected * GAP_FACTOR
     return out[["category", "candidate_id", "name", "ts", "prev_ts", "delta", "minutes", "gap"]]
 
 
-def gap_list(df, interval_min):
+def gap_list(df, schedule):
     """Các khoảng mất dữ liệu theo hạng mục (dựa trên thời điểm snapshot)."""
+    sched = as_schedule(schedule)
     rows = []
     if df.empty:
         return pd.DataFrame(rows, columns=["category", "từ", "đến", "số phút"])
     for cat, g in df.groupby("category"):
         ts = pd.Series(sorted(g["ts"].unique()))
         d = ts.diff().dt.total_seconds() / 60
-        for i in np.where(d > interval_min * GAP_FACTOR)[0]:
+        expected = np.maximum(sched.minutes_at(ts.shift(1).fillna(ts.iloc[0])), sched.minutes_at(ts))
+        for i in np.where(d.to_numpy() > expected * GAP_FACTOR)[0]:
             rows.append({"category": cat, "từ": ts[i - 1], "đến": ts[i], "số phút": round(d[i])})
     return pd.DataFrame(rows, columns=["category", "từ", "đến", "số phút"])
 
 
-def bucketed(iv, freq, interval_min, by_candidate=True):
+def bucketed(iv, freq, by_candidate=True):
     """Gộp vote tăng theo giờ ('h') hoặc ngày ('D').
 
     Mỗi khoảng được tính vào giờ/ngày của snapshot kết thúc khoảng đó.
+    "Đủ dữ liệu" = không có khoảng mất dữ liệu và các khoảng phủ >= 90% thời lượng giờ/ngày
+    (không phụ thuộc chu kỳ thu thập).
     Các giờ/ngày trống được thêm vào với delta = NaN, status = 'không có dữ liệu'.
     """
     cols = ["category", "candidate_id", "name", "bucket", "delta", "status"] if by_candidate \
         else ["category", "bucket", "delta", "status"]
     if iv.empty:
         return pd.DataFrame(columns=cols)
-    expected = (60 if freq == "h" else 1440) / interval_min
+    length = 60 if freq == "h" else 1440
     iv = iv.assign(bucket=iv["ts"].dt.floor(freq))
     if by_candidate:
         keys = ["category", "candidate_id", "bucket"]
-        agg = iv.groupby(keys).agg(delta=("delta", "sum"), gap=("gap", "any"), n=("ts", "nunique")).reset_index()
+        agg = iv.groupby(keys).agg(delta=("delta", "sum"), gap=("gap", "any"), cov=("minutes", "sum")).reset_index()
     else:
-        per_ts = iv.groupby(["category", "bucket", "ts"]).agg(delta=("delta", "sum"), gap=("gap", "any")).reset_index()
+        per_ts = iv.groupby(["category", "bucket", "ts"]).agg(
+            delta=("delta", "sum"), gap=("gap", "any"), minutes=("minutes", "max")).reset_index()
         agg = per_ts.groupby(["category", "bucket"]).agg(delta=("delta", "sum"), gap=("gap", "any"),
-                                                         n=("ts", "nunique")).reset_index()
-    agg["status"] = np.where(agg["gap"], ST_GAP, np.where(agg["n"] >= expected * 0.9, ST_OK, ST_PARTIAL))
+                                                         cov=("minutes", "sum")).reset_index()
+    agg["status"] = np.where(agg["gap"], ST_GAP, np.where(agg["cov"] >= length * 0.9, ST_OK, ST_PARTIAL))
 
     # Bổ sung các giờ/ngày hoàn toàn không có dữ liệu
     frames = []

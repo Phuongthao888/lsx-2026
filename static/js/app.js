@@ -25,6 +25,10 @@
   const fmtInt = (x) => isNum(x) ? nf.format(Math.round(x)) : '–';
   const fmt1 = (x) => isNum(x) ? nf1.format(x) : '–';
   const fmtSigned = (x) => !isNum(x) ? '–' : (x > 0 ? '+' : '') + fmtInt(x);
+  // Chênh lệch: ▲ +N (xanh, cao hơn) / ▼ −N (đỏ, thấp hơn)
+  const fmtDiff = (x) => !isNum(x) ? '–' : x > 0 ? `▲ +${fmtInt(x)}` : x < 0 ? `▼ −${fmtInt(-x)}` : '0';
+  const diffCls = (v) => !isNum(v) ? '' : v > 0 ? 'pos' : v < 0 ? 'neg' : '';
+  const fmtInterval = (sec) => !isNum(sec) ? '–' : sec < 60 ? `${sec} giây` : sec % 60 === 0 ? `${sec / 60} phút` : `${Math.floor(sec / 60)} phút ${sec % 60} giây`;
   const fmtVnd = (x) => isNum(x) ? fmtInt(x) + ' ₫' : '–';
   function fmtRange(r) {
     if (!r) return 'chưa có giá gói';
@@ -133,7 +137,7 @@
     const left = (parseTs(m.event_end) - new Date()) / 3600e3;
     const leftTxt = left > 0 ? `còn ${Math.floor(left / 24)} ngày ${Math.floor(left % 24)} giờ` : 'đã đóng cổng';
     $('#headerMeta').innerHTML = `Snapshot mới nhất: ${m.last_snapshot ? fmtTs(m.last_snapshot) : 'chưa có'}<br>${leftTxt}`;
-    $('#eventInfo').textContent = `Cổng mở ${fmtTs(m.event_start)}/${parseTs(m.event_start).getFullYear()} · đóng ${fmtTs(m.event_end)}/${parseTs(m.event_end).getFullYear()} · ${leftTxt} · dữ liệu cập nhật mỗi ${m.interval} phút`;
+    $('#eventInfo').textContent = `Cổng mở ${fmtTs(m.event_start)}/${parseTs(m.event_start).getFullYear()} · đóng ${fmtTs(m.event_end)}/${parseTs(m.event_end).getFullYear()} · ${leftTxt} · dữ liệu cập nhật mỗi ${fmtInterval(m.interval_seconds)}`;
   }
 
   function selectCat(cat) {
@@ -180,7 +184,7 @@
     }
     if (S.data && S.data.preview) {
       out.push(alertBox('info', `<b>Cổng chưa mở.</b> Danh sách nghệ sĩ lấy trực tiếp từ trang bình chọn lúc ${fmtTs(S.data.preview)} `
-        + `(cập nhật mỗi 5 phút), số vote hiện đều là 0. Từ ${fmtTs(S.meta.event_start)} hệ thống tự lưu số vote mỗi ${S.meta.interval} phút vào sheet và hiển thị tại đây.`));
+        + `(danh sách làm mới mỗi 5 phút), số vote hiện đều là 0. Từ ${fmtTs(S.meta.event_start)} hệ thống tự lưu số vote mỗi ${fmtInterval(S.meta.interval_seconds)} vào sheet và hiển thị tại đây.`));
     }
     $('#alerts').innerHTML = out.join('');
   }
@@ -222,9 +226,9 @@
       { key: 'rank_api', label: 'Hạng', num: true, fmt: fmtInt },
       { key: 'name', label: 'Nghệ sĩ' },
       { key: 'votes', label: 'Tổng vote', num: true, fmt: fmtInt },
-      { key: 'diff', label: `Chênh lệch với ${name}`, num: true, fmt: fmtSigned, cls: (v) => v > 0 ? 'pos' : v < 0 ? 'neg' : '' },
+      { key: 'diff', label: `Chênh lệch với ${name}`, num: true, fmt: fmtDiff, cls: diffCls },
       { key: 'diff', label: 'So với mốc', fmt: (v, r) => describe(r) },
-      { key: 'diff_change_1h', label: 'Thay đổi 1h', num: true, fmt: fmtSigned, title: '> 0: người đó vừa kéo khoảng cách về phía mình' },
+      { key: 'diff_change_1h', label: 'Thay đổi 1h', num: true, fmt: fmtDiff, cls: diffCls, title: '> 0: người đó vừa kéo khoảng cách về phía mình' },
       { key: 'rate_h', label: `Tốc độ (vote/giờ, ${lookback()}h)`, num: true, fmt: fmt1 },
       { key: 'catch_up_h', label: 'Bắt kịp sau', num: true, fmt: (v) => isNum(v) ? `${fmt1(v)} giờ` : '' },
       { key: 'in_time', label: 'Kịp trước khi đóng cổng', fmt: (v) => v === 'kịp' ? '<span class="badge badge-warn">kịp</span>' : v ? `<span class="muted">${esc(v)}</span>` : '' },
@@ -234,7 +238,7 @@
       + `(còn ${fmt1(d.hours_left)} giờ đến khi đóng cổng).`;
 
     const rows = d.compare;
-    const colors = rows.map((r) => r.is_base ? css('--text-secondary') : r.diff > 0 ? series(0) : series(1));
+    const colors = rows.map((r) => r.is_base ? css('--text-secondary') : r.diff > 0 ? css('--success') : css('--danger'));
     $('#compareLegend').innerHTML = `<span><i class="swatch" style="background:${series(0)}"></i>Đứng trên ${esc(name)}</span>`
       + `<span><i class="swatch" style="background:${series(1)}"></i>Đứng dưới ${esc(name)}</span>`;
     $('#compareChart').parentElement.style.height = `${Math.max(220, rows.length * 22 + 60)}px`;
@@ -265,7 +269,7 @@
       { key: 'name', label: 'Nghệ sĩ' },
       { key: 'votes', label: 'Tổng vote', num: true, fmt: fmtInt },
       { key: 'gap_above', label: 'Cách hạng trên', num: true, fmt: fmtInt },
-      { key: 'top_gap', label: `So với mốc Top ${top}`, num: true, fmt: fmtSigned, cls: (v) => v > 0 ? 'pos' : v < 0 ? 'neg' : '' },
+      { key: 'top_gap', label: `So với mốc Top ${top}`, num: true, fmt: fmtDiff, cls: diffCls },
       { key: 'gain_1h', label: 'Tăng 1h', num: true, fmt: fmtInt },
       { key: 'gain_24h', label: 'Tăng 24h', num: true, fmt: fmtInt },
       { key: 'rate_h', label: `Tốc độ (vote/giờ, ${lookback()}h)`, num: true, fmt: fmt1 },
@@ -467,12 +471,12 @@
     const s = await api('/api/status');
     S.status = s;
     const names = Object.fromEntries(S.meta.categories.map((c) => [c.id, NAV[c.id] || c.label]));
-    const stale = s.last_ok && (new Date() - parseTs(s.last_ok)) > s.interval * 3 * 60e3 && new Date() < parseTs(S.meta.event_end);
+    const stale = s.last_ok && (new Date() - parseTs(s.last_ok)) > s.interval_seconds * 3 * 1e3 && new Date() < parseTs(S.meta.event_end);
     $('#statusStats').innerHTML = [
       stat('Collector', esc(s.collector_state || 'không chạy trong tiến trình này'), s.collector_last_error ? esc(s.collector_last_error) : ''),
       stat('Lượt thành công', fmtInt(s.ok)),
       stat('Lượt lỗi (mất dữ liệu)', fmtInt(s.errors)),
-      stat('Lượt thành công gần nhất', s.last_ok ? fmtTs(s.last_ok) : '–', `kho: ${esc(s.storage)} · chu kỳ ${s.interval} phút`),
+      stat('Lượt thành công gần nhất', s.last_ok ? fmtTs(s.last_ok) : '–', `kho: ${esc(s.storage)} · chu kỳ ${fmtInterval(s.interval_seconds)}`),
     ].join('');
     const errs = [];
     if (s.collector_error) errs.push(alertBox('danger', `<b>Collector lỗi:</b> ${esc(s.collector_error)}`));
@@ -554,7 +558,12 @@
     } catch (e) {
       $('#alerts').innerHTML = alertBox('danger', `Không kết nối được máy chủ: ${esc(e.message)}`);
     }
-    setInterval(() => { refresh().catch(() => {}); }, REFRESH_MS);
+    // Làm mới theo chu kỳ thu thập (15–60 giây), đọc lại sau mỗi lượt
+    const tick = () => {
+      const sec = (S.meta && S.meta.interval_seconds) || 60;
+      setTimeout(() => { refresh().catch(() => {}).finally(tick); }, Math.min(REFRESH_MS, Math.max(15_000, sec * 1000)));
+    };
+    tick();
     setInterval(renderHeaderMeta, 30_000);
   }
 

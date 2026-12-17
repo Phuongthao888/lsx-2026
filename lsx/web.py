@@ -25,6 +25,7 @@ APP_NAME = "Theo dõi bình chọn LSX 2026"
 STATIC_DIR = ROOT / "static"
 ASSET_VERSION = str(int(max(p.stat().st_mtime for p in STATIC_DIR.rglob("*") if p.is_file())))
 PASSWORD = os.environ.get("APP_PASSWORD", "")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 RUN_COLLECTOR = os.environ.get("RUN_COLLECTOR", "1").strip().lower() in ("1", "true", "yes", "on")
 
 
@@ -44,21 +45,31 @@ templates.env.globals.update(app_name=APP_NAME, asset=lambda p: f"/static/{p}?v=
 OPEN_PATHS = ("/api/health", "/static/", "/favicon.ico")
 
 
+def _basic_ok(request, password):
+    auth = request.headers.get("authorization", "")
+    if not auth.lower().startswith("basic "):
+        return False
+    try:
+        _, _, pw = base64.b64decode(auth[6:]).decode("utf-8").partition(":")
+        return hmac.compare_digest(pw.encode(), password.encode())
+    except Exception:
+        return False
+
+
 @app.middleware("http")
 async def password_gate(request: Request, call_next):
-    """APP_PASSWORD có giá trị => yêu cầu đăng nhập (HTTP Basic, tên đăng nhập tuỳ ý)."""
-    if PASSWORD and not request.url.path.startswith(OPEN_PATHS):
-        ok = False
-        auth = request.headers.get("authorization", "")
-        if auth.lower().startswith("basic "):
-            try:
-                _, _, pw = base64.b64decode(auth[6:]).decode("utf-8").partition(":")
-                ok = hmac.compare_digest(pw, PASSWORD)
-            except Exception:
-                ok = False
-        if not ok:
-            return Response("Cần mật khẩu", status_code=401,
-                            headers={"WWW-Authenticate": 'Basic realm="LSX 2026", charset="UTF-8"'})
+    """HTTP Basic (tên đăng nhập tuỳ ý). /admin dùng ADMIN_PASSWORD; phần còn lại dùng APP_PASSWORD (nếu có)."""
+    path = request.url.path
+    if path.startswith("/admin"):
+        if not ADMIN_PASSWORD:
+            return Response("Trang quản trị đang tắt: hãy đặt biến môi trường ADMIN_PASSWORD rồi khởi động lại.",
+                            status_code=403, media_type="text/plain; charset=utf-8")
+        if not _basic_ok(request, ADMIN_PASSWORD):
+            return Response("Cần mật khẩu quản trị", status_code=401,
+                            headers={"WWW-Authenticate": 'Basic realm="LSX 2026 Admin", charset="UTF-8"'})
+    elif PASSWORD and not path.startswith(OPEN_PATHS) and not _basic_ok(request, PASSWORD):
+        return Response("Cần mật khẩu", status_code=401,
+                        headers={"WWW-Authenticate": 'Basic realm="LSX 2026", charset="UTF-8"'})
     return await call_next(request)
 
 
@@ -162,3 +173,31 @@ def export_xlsx(lookback: int = Query(6, ge=1, le=72)):
     return Response(svc.export_xlsx(lookback),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": 'attachment; filename="lsx_2026.xlsx"'})
+
+
+# ---------------------------------------------------------------------------- admin
+@app.get("/admin", response_class=HTMLResponse)
+def admin_page(request: Request):
+    return templates.TemplateResponse(request, "admin.html", {"footer": cfg.get("footer", {})})
+
+
+@app.get("/admin/api/settings")
+def admin_settings():
+    svc.ensure_fresh()
+    return svc.admin_payload()
+
+
+class IntervalIn(BaseModel):
+    seconds: int
+
+
+@app.post("/admin/api/settings")
+def admin_save(body: IntervalIn):
+    svc.ensure_fresh()
+    try:
+        svc.set_interval(body.seconds)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except Exception as e:
+        return JSONResponse({"error": f"Không lưu được vào kho dữ liệu: {e}"}, status_code=500)
+    return svc.admin_payload()
