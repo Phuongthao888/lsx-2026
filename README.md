@@ -23,15 +23,19 @@ Yêu cầu gốc của dự án nằm ở [docs/yeu-cau.md](docs/yeu-cau.md).
 ## Cấu trúc
 
 ```
-app.py              Dashboard Streamlit
-collect.py          Chạy collector (thu thập dữ liệu)
+main.py             Chạy web dashboard + collector nền (1 lệnh)
+collect.py          Chạy riêng collector (không có web)
 config.yaml         Cấu hình: hạng mục, chu kỳ, kho lưu trữ, BẢNG GIÁ GÓI VOTE
 lsx/api.py          Gọi API, tự thử lại khi lỗi mạng
 lsx/storage.py      Lưu trữ: SQLite (local) hoặc Google Sheets (Render)
 lsx/collector.py    Vòng lặp 5 phút, ghi log, đánh dấu lượt lỗi
 lsx/stats.py        Thống kê: vote tăng, theo giờ/ngày, trung bình, giờ cao điểm, khoảng cách
 lsx/money.py        Quy ra tiền, tổ hợp gói rẻ nhất, dự báo đến hạn
-start.sh            Lệnh khởi động trên Render (collector + dashboard)
+lsx/service.py      Giữ dữ liệu trong RAM, tính sẵn thống kê, chạy collector nền
+lsx/web.py          Web FastAPI: trang dashboard + API JSON
+templates/          Giao diện (Jinja2)
+static/             CSS, JS, Chart.js
+scripts/            Tạo monitor UptimeRobot
 render.yaml         Cấu hình deploy Render
 ```
 
@@ -45,17 +49,14 @@ pip install -r requirements.txt
 
 ## Chạy trên máy (lưu vào SQLite)
 
-Mở 2 cửa sổ terminal:
-
 ```bash
-# Cửa sổ 1: collector, chạy liên tục
-python collect.py
-
-# Cửa sổ 2: dashboard, mở http://localhost:8501
-streamlit run app.py
+python main.py        # mở http://127.0.0.1:8030
 ```
 
+Lệnh này chạy **web dashboard và collector nền trong cùng một tiến trình**. Dữ liệu được giữ trong RAM, nên trang mở gần như tức thì. Server chỉ đọc lại kho dữ liệu sau mỗi lượt thu thập.
+
 - `python collect.py --once`: lấy 1 snapshot ngay rồi thoát (dùng để thử).
+- `python collect.py`: chỉ chạy collector, không có web. Khi đó đặt `RUN_COLLECTOR=0` cho web để không có 2 collector chạy cùng lúc.
 - Collector tự chờ đến 10 phút trước giờ mở cổng mới bắt đầu ghi, và dừng ghi sau khi đóng cổng 60 phút.
 - Dữ liệu lưu ở `data/lsx.db`. Log lưu ở `logs/collector.log`.
 
@@ -87,28 +88,39 @@ pricing:
     - {name: "Gói 100 vote", votes: 100, price: 90000}
 ```
 
-Bạn cũng có thể sửa tạm trên dashboard (tab **Máy tính chi phí**). Bản sửa trên giao diện mất khi tải lại trang.
+Bạn cũng có thể sửa trên dashboard (tab **Máy tính chi phí**). Bản sửa trên giao diện chỉ lưu trên trình duyệt đang dùng.
 
 ## Deploy lên Render (miễn phí, chạy 24/7)
 
-Trên Render chỉ có 1 Web Service, chạy cả collector lẫn dashboard. Dữ liệu ghi vào **Google Sheets** vì ổ đĩa của gói Free bị xoá mỗi lần khởi động lại.
+Trên Render chỉ có 1 Web Service, lệnh khởi động là `python main.py`, chạy cả collector lẫn dashboard. Dữ liệu ghi vào **Google Sheets** vì ổ đĩa của gói Free bị xoá mỗi lần khởi động lại.
 
 1. **Google Sheet**: share quyền *Editor* cho email service account (`client_email` trong `service_account.json`). Tool tự tạo các tab `candidates`, `runs`, `meta`, `votes_*`, `rank_*`.
 2. **Đưa code lên GitHub** (repo private). File `service_account.json` đã nằm trong `.gitignore`. **Tuyệt đối không commit file này.**
 3. Trên Render chọn **New → Blueprint**, chọn repo. Render đọc `render.yaml` (region Singapore, gói Free) và hỏi bạn các giá trị:
    - `GSHEET_URL`: link của sheet ở bước 1. Render không đọc file `.env`, nên phải nhập giá trị này tại đây.
    - `APP_PASSWORD`: mật khẩu vào dashboard. Để trống thì ai có link cũng xem được.
-4. Vào service, chọn **Environment → Secret Files → Add**. Đặt tên file `service_account.json`, dán nội dung file vào. Render đặt file ở `/etc/secrets/service_account.json`, đúng với biến `GOOGLE_APPLICATION_CREDENTIALS`.
-5. **Chống ngủ**: gói Free sẽ ngủ sau 15 phút không có truy cập, và lúc đó collector cũng dừng. Tạo monitor tại <https://uptimerobot.com> hoặc <https://cron-job.org>:
-   - URL: `https://<tên-service>.onrender.com/_stcore/health`
-   - Chu kỳ: **5 phút**
+4. **Khoá service account**, chọn **một** trong hai cách:
+   - **Cách dễ**: vào Environment, đặt biến `GOOGLE_SERVICE_ACCOUNT_JSON` bằng **toàn bộ nội dung** file `service_account.json`.
+   - Hoặc vào **Environment → Secret Files → Add**, đặt tên file **đúng** là `service_account.json` rồi dán nội dung file vào. Render đặt file ở `/etc/secrets/service_account.json`.
+
+   Nếu thiếu khoá, trang dashboard và `/api/health` sẽ báo lỗi "Không tìm thấy khoá service account…". Collector tự thử lại mỗi phút, không bị crash.
+5. **Chống ngủ bằng UptimeRobot**: gói Free sẽ ngủ sau 15 phút không có truy cập, và lúc đó collector cũng dừng. UptimeRobot sẽ gọi vào `https://<tên-service>.onrender.com/api/health` mỗi 5 phút để giữ service thức. Endpoint này không cần mật khẩu, và trả về trạng thái collector cùng lượt thu thập thành công gần nhất. Có 2 cách tạo monitor:
+   - **Tự động**: trong `.env`, điền `UPTIMEROBOT_API_KEY` (lấy ở UptimeRobot → *Integrations & API* → *Main API Key*) và `APP_URL` (URL service trên Render), rồi chạy:
+     ```bash
+     python scripts/setup_uptimerobot.py --dry-run   # kiểm tra trước
+     python scripts/setup_uptimerobot.py             # tạo monitor
+     ```
+     Script kiểm tra URL health, không tạo trùng nếu monitor đã có, đặt chu kỳ 5 phút.
+   - **Thủ công**: trong UptimeRobot chọn *New monitor*, loại **HTTP(s)**, nhập URL ở trên, chu kỳ **5 phút**.
+
+   Monitor này chỉ cho biết dashboard còn sống. Để biết collector có ghi đều không, xem tab *Tình trạng thu thập* trên dashboard.
 6. Kiểm tra: mở tab **Logs** trên Render, mỗi 5 phút phải có dòng kiểu `[EVENT_WigVk] ... 75 nghệ sĩ, tổng ... vote`. Nếu thấy lỗi 403 hoặc timeout liên tục thì có thể 1VOTE chặn IP của Render. Khi đó chuyển sang chạy collector trên máy (xem phần dưới).
 
 Gói Free có 750 giờ mỗi tháng, đủ cho 1 service chạy 24/7. Khi Render khởi động lại service, vài snapshot có thể bị lỡ. Các khoảng đó được đánh dấu "mất dữ liệu" chứ không bị tính là 0 vote.
 
 ## Chạy 24/7 trên máy Windows (phương án dự phòng)
 
-- Dùng **Task Scheduler**: tạo task với trigger *At startup*, action là `python C:\...\lsx-2026\collect.py`, start in là thư mục dự án. Tick *Restart if the task fails*.
+- Dùng **Task Scheduler**: tạo task với trigger *At startup*, action là `python C:\...\lsx-2026\main.py`, start in là thư mục dự án. Tick *Restart if the task fails*.
 - Tắt chế độ ngủ của máy: Settings → Power → *Sleep: Never*.
 - Muốn dashboard trên máy cũng đọc chung dữ liệu với Render thì chạy với `STORAGE=gsheets`.
 
