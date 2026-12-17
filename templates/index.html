@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Theo dõi số liệu bình chọn Làn Sóng Xanh 2026">
+  <script>
+    (() => {
+      let saved = null;
+      try { saved = localStorage.getItem('lsx-theme'); } catch (e) {}
+      const preferred = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      document.documentElement.dataset.theme = saved || preferred;
+    })();
+  </script>
+  <link rel="icon" type="image/svg+xml" href="{{ asset('favicon.svg') }}">
+  <title>{{ app_name }}</title>
+  <link rel="stylesheet" href="{{ asset('css/style.css') }}">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 21h5v-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+  </svg>
+
+  <header class="app-header">
+    <div class="header-inner">
+      <a class="brand" href="/">
+        <span class="brand-logo"><svg class="ic"><use href="#i-chart"/></svg></span>
+        <span class="brand-text"><strong>LSX 2026</strong><small>Theo dõi bình chọn</small></span>
+      </a>
+      <nav class="navbar" id="navbar" aria-label="Hạng mục"></nav>
+      <div class="header-actions">
+        <span class="header-meta" id="headerMeta"></span>
+        <button type="button" class="header-btn" id="reloadBtn" aria-label="Tải lại dữ liệu" title="Tải lại dữ liệu">
+          <svg class="ic"><use href="#i-refresh"/></svg>
+        </button>
+        <button type="button" class="header-btn" id="themeToggle" aria-label="Đổi giao diện sáng / tối" title="Đổi giao diện sáng / tối">
+          <svg class="ic theme-icon-light"><use href="#i-sun"/></svg>
+          <svg class="ic theme-icon-dark"><use href="#i-moon"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="page-head">
+      <div>
+        <h1 id="catTitle">Đang tải…</h1>
+        <p class="page-sub" id="eventInfo"></p>
+      </div>
+      <div class="controls">
+        <label class="field"><span>Nghệ sĩ làm mốc so sánh</span><select class="select" id="baseSelect"></select></label>
+        <label class="field" title="Tốc độ tăng của mỗi nghệ sĩ được tính trên số giờ gần nhất này">
+          <span>Tốc độ tính trên (giờ)</span><input class="input input-sm" id="lookback" type="number" min="1" max="72">
+        </label>
+      </div>
+    </div>
+
+    <div id="alerts"></div>
+
+    <div class="tabs" role="tablist" id="tabs">
+      <button class="tab active" role="tab" data-tab="compare" id="tabCompare">So sánh với mốc</button>
+      <button class="tab" role="tab" data-tab="ranking">Bảng xếp hạng</button>
+      <button class="tab" role="tab" data-tab="charts">Theo giờ / ngày</button>
+      <button class="tab" role="tab" data-tab="summary">Thống kê nghệ sĩ</button>
+      <button class="tab" role="tab" data-tab="calc">Máy tính chi phí</button>
+      <button class="tab" role="tab" data-tab="export">Xuất dữ liệu</button>
+      <button class="tab" role="tab" data-tab="status">Tình trạng thu thập</button>
+    </div>
+
+    <!-- So sánh với mốc -->
+    <section class="panel" data-panel="compare">
+      <div class="stats" id="baseStats"></div>
+      <p class="note" id="baseTopNote"></p>
+      <div class="card">
+        <div class="card-head"><h2 id="compareTitle">Khoảng cách với các nghệ sĩ khác</h2></div>
+        <div class="table-wrap"><table class="data" id="compareTable"></table></div>
+      </div>
+      <p class="note" id="compareNote"></p>
+      <div class="card">
+        <div class="card-head"><h2>Biểu đồ chênh lệch</h2></div>
+        <div class="card-body">
+          <div class="legend-note" id="compareLegend"></div>
+          <div class="chart-box tall"><canvas id="compareChart" role="img" aria-label="Chênh lệch vote so với nghệ sĩ mốc"></canvas></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bảng xếp hạng -->
+    <section class="panel" data-panel="ranking" hidden>
+      <div class="stats" id="catStats"></div>
+      <p class="note" id="catStatsNote"></p>
+      <div class="card">
+        <div class="card-head"><h2>Bảng xếp hạng hiện tại</h2></div>
+        <div class="table-wrap"><table class="data" id="rankTable"></table></div>
+      </div>
+      <p class="note" id="rankNote"></p>
+    </section>
+
+    <!-- Theo giờ / ngày -->
+    <section class="panel" data-panel="charts" hidden>
+      <div class="card">
+        <div class="card-head"><h2>Toàn hạng mục: vote tăng theo giờ</h2></div>
+        <div class="card-body"><div class="chart-box"><canvas id="hourlyChart" role="img" aria-label="Vote tăng theo giờ"></canvas></div>
+          <p class="note" id="hourlyNote"></p></div>
+      </div>
+      <div class="grid">
+        <div class="card"><div class="card-head"><h2>Theo ngày</h2></div>
+          <div class="card-body"><div class="chart-box"><canvas id="dailyChart" role="img" aria-label="Vote tăng theo ngày"></canvas></div></div></div>
+        <div class="card"><div class="card-head"><h2>Khung giờ cao điểm trong ngày</h2></div>
+          <div class="card-body"><div class="chart-box"><canvas id="profileChart" role="img" aria-label="Trung bình vote theo khung giờ"></canvas></div></div></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>So sánh nghệ sĩ</h2>
+          <div class="chips" id="artistMode">
+            <button class="chip on" data-mode="total">Tổng vote</button>
+            <button class="chip" data-mode="hourly">Vote tăng theo giờ</button>
+          </div>
+        </div>
+        <div class="card-body">
+          <p class="note" style="margin:0 0 8px">Chọn tối đa 8 nghệ sĩ:</p>
+          <div class="chips" id="artistPicker"></div>
+          <div class="chart-box" style="margin-top:12px;height:340px"><canvas id="artistChart" role="img" aria-label="So sánh nghệ sĩ"></canvas></div>
+          <p class="note">Đường bị ngắt ở những giờ không có dữ liệu.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Thống kê nghệ sĩ -->
+    <section class="panel" data-panel="summary" hidden>
+      <div class="card">
+        <div class="card-head"><h2>Thống kê từng nghệ sĩ</h2></div>
+        <div class="table-wrap"><table class="data" id="summaryTable"></table></div>
+      </div>
+      <p class="note">TB 1 giờ = (vote hiện tại − vote lúc bắt đầu theo dõi) / số giờ theo dõi. Giờ cao điểm chỉ xét giờ đủ dữ liệu.
+        Tiền là <b>giá trị ước tính</b>: thấp = theo gói rẻ nhất/vote, cao = theo gói đắt nhất/vote; có vote miễn phí nên số thật có thể thấp hơn.</p>
+    </section>
+
+    <!-- Máy tính chi phí -->
+    <section class="panel" data-panel="calc" hidden>
+      <div class="card">
+        <div class="card-head"><h2>Bảng giá gói vote</h2>
+          <button class="btn btn-outline btn-sm" id="addPkg" type="button">+ Thêm gói</button></div>
+        <div class="card-body">
+          <table class="data pkg-table" id="pkgTable"></table>
+          <p class="note">Mặc định lấy từ <code>config.yaml</code>. Sửa ở đây được lưu trên trình duyệt này.</p>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Cần bao nhiêu vote, tốn bao nhiêu?</h2></div>
+        <div class="card-body">
+          <div class="form-grid">
+            <label class="field"><span>Nghệ sĩ của bạn</span><select class="select" id="calcMe"></select></label>
+            <label class="field"><span>Mục tiêu</span>
+              <select class="select" id="calcMode"><option value="top">Vào / giữ Top 10</option><option value="pass">Vượt một nghệ sĩ khác</option></select></label>
+            <label class="field" id="calcRivalField" hidden><span>Vượt ai?</span><select class="select" id="calcRival"></select></label>
+            <label class="field"><span>Số giờ còn lại đến khi đóng cổng</span><input class="input" id="calcHours" type="number" min="0" step="0.5"></label>
+            <label class="field"><span>Dự phòng (%)</span><input class="input" id="calcMargin" type="number" min="0" max="200"></label>
+            <label class="check"><input type="checkbox" id="calcOwn" checked> Tính cả vote tự nhiên của nghệ sĩ mình</label>
+          </div>
+          <div class="result" id="calcResult"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Xuất dữ liệu -->
+    <section class="panel" data-panel="export" hidden>
+      <div class="card"><div class="card-body">
+        <p style="margin-bottom:12px">Xuất toàn bộ dữ liệu (cả 2 hạng mục). Thời gian là giờ Việt Nam.</p>
+        <div class="controls">
+          <a class="btn btn-outline" href="/api/export/snapshots.csv"><svg class="ic"><use href="#i-download"/></svg>Snapshot (CSV)</a>
+          <a class="btn btn-outline" href="/api/export/hourly.csv"><svg class="ic"><use href="#i-download"/></svg>Vote theo giờ (CSV)</a>
+          <a class="btn btn-outline" href="/api/export/daily.csv"><svg class="ic"><use href="#i-download"/></svg>Vote theo ngày (CSV)</a>
+          <a class="btn btn-primary" id="xlsxLink" href="/api/export.xlsx"><svg class="ic"><use href="#i-download"/></svg>Tất cả (Excel)</a>
+        </div>
+      </div></div>
+    </section>
+
+    <!-- Tình trạng -->
+    <section class="panel" data-panel="status" hidden>
+      <div class="stats" id="statusStats"></div>
+      <div class="card"><div class="card-head"><h2>Các khoảng mất dữ liệu</h2></div>
+        <div class="table-wrap"><table class="data" id="gapTable"></table></div></div>
+      <p class="note">Vote tăng trong các khoảng này vẫn được tính (lấy chênh lệch 2 đầu), nhưng không chia được theo giờ; giờ không có snapshot để trống, không tính là 0.</p>
+      <div class="card"><div class="card-head"><h2>Lượt lỗi gần đây</h2></div>
+        <div class="table-wrap"><table class="data" id="errTable"></table></div></div>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    Author: <b>{{ footer.get('author', '') }}</b> &nbsp;·&nbsp; Nhà tài trợ: <b>{{ footer.get('sponsor', '') }}</b>
+  </footer>
+
+  <script src="{{ asset('vendor/chart.umd.min.js') }}"></script>
+  <script src="{{ asset('js/app.js') }}"></script>
+</body>
+</html>

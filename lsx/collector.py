@@ -26,8 +26,12 @@ def setup_logging():
 
 
 class Collector:
-    def __init__(self, cfg, store, api=None):
+    def __init__(self, cfg, store, api=None, on_collected=None):
         self.cfg = cfg
+        self.on_collected = on_collected  # gọi sau mỗi lượt thu thập (web dùng để nạp lại dữ liệu)
+        self.state = "khởi động"
+        self.last_ok = None
+        self.last_error = None
         self.store = store
         self.api = api or VoteApi(cfg)
         self.interval = int(cfg.get("poll_interval_minutes", 5)) * 60
@@ -70,14 +74,17 @@ class Collector:
                 rows, attempts = self.api.vote_trends(cat)
             except FetchFailed as e:
                 log.error("[%s] MẤT DỮ LIỆU lượt %s: %s", cat, ts, e)
+                self.last_error = f"{ts:%H:%M %d/%m} {cat}: {e}"
                 self._safe_log_run(ts, cat, "error", e.attempts, str(e.last_error)[:300])
                 continue
             try:
                 self.store.save_snapshot(ts, cat, rows)
                 self._safe_log_run(ts, cat, "ok", attempts, "")
+                self.last_ok = ts
                 log.info("[%s] %s: %d nghệ sĩ, tổng %d vote", cat, ts, len(rows), sum(r["votes"] for r in rows))
             except Exception as e:
                 log.exception("[%s] Lỗi ghi lưu trữ, sẽ ghi bù", cat)
+                self.last_error = f"{ts:%H:%M %d/%m} {cat}: lỗi ghi lưu trữ: {e}"
                 self.pending.append((ts, cat, rows))
 
     def _safe_log_run(self, *args):
@@ -107,12 +114,18 @@ class Collector:
                 self.refresh_meta()
                 last_meta = time.time()
             state = self.window_state(now_vn())
+            self.state = {"before": "chờ mở cổng", "during": "đang thu thập", "after": "đã đóng cổng"}[state]
             if state != announced:
                 log.info("Trạng thái: %s", {"before": "chờ mở cổng", "during": "đang thu thập",
                                             "after": "đã đóng cổng, ngừng thu thập"}[state])
                 announced = state
             if state == "during":
                 self.collect_once()
+                if self.on_collected:
+                    try:
+                        self.on_collected()
+                    except Exception:
+                        log.exception("on_collected lỗi")
                 self._sleep_to_next_slot()
             elif state == "before":
                 self._sleep_to_next_slot()

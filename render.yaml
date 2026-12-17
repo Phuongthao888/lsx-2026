@@ -5,8 +5,9 @@ services:
     plan: free
     region: singapore
     buildCommand: pip install -r requirements.txt
-    startCommand: bash start.sh
-    healthCheckPath: /_stcore/health
+    # Web (FastAPI) + collector nền chạy chung 1 tiến trình
+    startCommand: python main.py
+    healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.8
@@ -15,6 +16,10 @@ services:
       - key: GSHEET_URL
         sync: false
       - key: APP_PASSWORD
+        sync: false
+      # Khoá service account: hoặc dán NỘI DUNG JSON vào biến này,
+      # hoặc thêm Secret File tên "service_account.json" (đường dẫn bên dưới)
+      - key: GOOGLE_SERVICE_ACCOUNT_JSON
         sync: false
       - key: GOOGLE_APPLICATION_CREDENTIALS
         value: /etc/secrets/service_account.json
