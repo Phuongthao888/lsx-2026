@@ -7,7 +7,9 @@ Cả hai backend có cùng giao diện:
   load_runs()      -> DataFrame[ts, category, status, attempts, error]
   set_meta(dict) / get_meta() -> dict
 """
+import json
 import logging
+import os
 import sqlite3
 
 import pandas as pd
@@ -25,8 +27,26 @@ def make_store(cfg):
     if st["backend"] == "gsheets":
         if not st.get("gsheet_id"):
             raise RuntimeError("STORAGE=gsheets nhưng chưa cấu hình GSHEET_URL trong .env")
-        return SheetsStore(st["gsheet_id"], resolve(st["credentials_file"]), list(cfg["categories"]))
+        return SheetsStore(st["gsheet_id"], load_credentials(st["credentials_file"]), list(cfg["categories"]))
     return SqliteStore(resolve(st.get("sqlite_path", "data/lsx.db")))
+
+
+def load_credentials(credentials_file):
+    """Khoá service account: ưu tiên biến GOOGLE_SERVICE_ACCOUNT_JSON (dán nguyên nội dung JSON),
+    sau đó tới file (GOOGLE_APPLICATION_CREDENTIALS / Secret File trên Render)."""
+    raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    if raw:
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as e:
+            raise RuntimeError(f"GOOGLE_SERVICE_ACCOUNT_JSON không phải JSON hợp lệ: {e}") from None
+    path = resolve(credentials_file)
+    if not path.exists():
+        raise RuntimeError(
+            f"Không tìm thấy khoá service account tại {path}. Trên Render: vào Environment → Secret Files, "
+            "thêm file tên đúng 'service_account.json' (Render đặt ở /etc/secrets/), hoặc dán nội dung JSON "
+            "vào biến môi trường GOOGLE_SERVICE_ACCOUNT_JSON.")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _fmt(ts):
@@ -89,11 +109,11 @@ class SheetsStore:
     Worksheet:  candidates | runs | meta | votes_<event> | rank_<event>
     """
 
-    def __init__(self, sheet_id, credentials_file, categories):
+    def __init__(self, sheet_id, credentials_info, categories):
         import gspread
 
         self._gspread = gspread
-        gc = gspread.service_account(filename=str(credentials_file))
+        gc = gspread.service_account_from_dict(credentials_info)
         self.sh = gc.open_by_key(sheet_id)
         self.categories = categories
         existing = {ws.title: ws for ws in self.sh.worksheets()}
