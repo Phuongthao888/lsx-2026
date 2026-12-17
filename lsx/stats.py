@@ -1,0 +1,207 @@
+"""Thống kê từ snapshot. Vote tăng = chênh lệch giữa 2 snapshot liên tiếp.
+
+Nguyên tắc với dữ liệu thiếu:
+- Khoảng giữa 2 snapshot dài hơn GAP_FACTOR x chu kỳ => đánh dấu `gap=True`
+  (vote tăng trong khoảng đó vẫn là số thật, nhưng không biết rơi vào giờ nào).
+- Giờ/ngày không có snapshot nào => giá trị trống (NaN), KHÔNG tính là 0.
+"""
+import numpy as np
+import pandas as pd
+
+GAP_FACTOR = 1.5
+
+ST_OK = "đủ dữ liệu"
+ST_GAP = "có khoảng mất dữ liệu"
+ST_PARTIAL = "chưa trọn"
+ST_NONE = "không có dữ liệu"
+
+
+def prepare(snap):
+    df = snap.copy()
+    if df.empty:
+        return pd.DataFrame(columns=["ts", "category", "candidate_id", "name", "votes", "rank"])
+    df["ts"] = pd.to_datetime(df["ts"])
+    df["votes"] = pd.to_numeric(df["votes"], errors="coerce")
+    df["rank"] = pd.to_numeric(df["rank"], errors="coerce")
+    df["candidate_id"] = df["candidate_id"].astype(str)
+    df = df.dropna(subset=["votes"])
+    return df.sort_values(["category", "candidate_id", "ts"]).reset_index(drop=True)
+
+
+def names(df):
+    return (df.sort_values("ts").groupby(["category", "candidate_id"])["name"].last().rename("name").reset_index())
+
+
+def intervals(df, interval_min):
+    """Mỗi dòng = 1 khoảng giữa 2 snapshot liên tiếp của 1 nghệ sĩ."""
+    if df.empty:
+        return pd.DataFrame(columns=["category", "candidate_id", "ts", "prev_ts", "delta", "minutes", "gap"])
+    g = df.groupby(["category", "candidate_id"], sort=False)
+    out = df.assign(prev_ts=g["ts"].shift(), prev_votes=g["votes"].shift()).dropna(subset=["prev_ts"]).copy()
+    out["delta"] = out["votes"] - out["prev_votes"]
+    out["minutes"] = (out["ts"] - out["prev_ts"]).dt.total_seconds() / 60
+    out["gap"] = out["minutes"] > interval_min * GAP_FACTOR
+    return out[["category", "candidate_id", "name", "ts", "prev_ts", "delta", "minutes", "gap"]]
+
+
+def gap_list(df, interval_min):
+    """Các khoảng mất dữ liệu theo hạng mục (dựa trên thời điểm snapshot)."""
+    rows = []
+    for cat, g in df.groupby("category"):
+        ts = pd.Series(sorted(g["ts"].unique()))
+        d = ts.diff().dt.total_seconds() / 60
+        for i in np.where(d > interval_min * GAP_FACTOR)[0]:
+            rows.append({"category": cat, "từ": ts[i - 1], "đến": ts[i], "số phút": round(d[i])})
+    return pd.DataFrame(rows, columns=["category", "từ", "đến", "số phút"])
+
+
+def bucketed(iv, freq, interval_min, by_candidate=True):
+    """Gộp vote tăng theo giờ ('h') hoặc ngày ('D').
+
+    Mỗi khoảng được tính vào giờ/ngày của snapshot kết thúc khoảng đó.
+    Các giờ/ngày trống được thêm vào với delta = NaN, status = 'không có dữ liệu'.
+    """
+    cols = ["category", "candidate_id", "name", "bucket", "delta", "status"] if by_candidate \
+        else ["category", "bucket", "delta", "status"]
+    if iv.empty:
+        return pd.DataFrame(columns=cols)
+    expected = (60 if freq == "h" else 1440) / interval_min
+    iv = iv.assign(bucket=iv["ts"].dt.floor(freq))
+    if by_candidate:
+        keys = ["category", "candidate_id", "bucket"]
+        agg = iv.groupby(keys).agg(delta=("delta", "sum"), gap=("gap", "any"), n=("ts", "nunique")).reset_index()
+    else:
+        per_ts = iv.groupby(["category", "bucket", "ts"]).agg(delta=("delta", "sum"), gap=("gap", "any")).reset_index()
+        agg = per_ts.groupby(["category", "bucket"]).agg(delta=("delta", "sum"), gap=("gap", "any"),
+                                                         n=("ts", "nunique")).reset_index()
+    agg["status"] = np.where(agg["gap"], ST_GAP, np.where(agg["n"] >= expected * 0.9, ST_OK, ST_PARTIAL))
+
+    # Bổ sung các giờ/ngày hoàn toàn không có dữ liệu
+    frames = []
+    for cat, g in agg.groupby("category"):
+        full = pd.date_range(g["bucket"].min(), g["bucket"].max(), freq=freq)
+        if by_candidate:
+            ids = iv.loc[iv["category"] == cat, "candidate_id"].unique()
+            grid = pd.MultiIndex.from_product([[cat], ids, full], names=["category", "candidate_id", "bucket"]).to_frame(index=False)
+            g = grid.merge(g, on=["category", "candidate_id", "bucket"], how="left")
+        else:
+            grid = pd.DataFrame({"category": cat, "bucket": full})
+            g = grid.merge(g, on=["category", "bucket"], how="left")
+        g["status"] = g["status"].fillna(ST_NONE)
+        frames.append(g)
+    out = pd.concat(frames, ignore_index=True)
+    if by_candidate:
+        out = out.merge(names(iv), on=["category", "candidate_id"], how="left")
+    return out[cols]
+
+
+def window_gain(df, hours):
+    """Vote tăng trong `hours` giờ gần nhất của mỗi nghệ sĩ + tốc độ (vote/giờ).
+
+    Nếu dữ liệu chưa đủ `hours` giờ thì dùng snapshot sớm nhất; `window_h` cho biết khoảng thực tế.
+    """
+    cols = ["category", "candidate_id", "votes_last", "ts_last", "gain", "window_h", "rate_h"]
+    if df.empty:
+        return pd.DataFrame(columns=cols)
+    s = df.sort_values("ts")
+    last = s.groupby(["category", "candidate_id"]).tail(1)[["category", "candidate_id", "ts", "votes"]] \
+        .rename(columns={"ts": "ts_last", "votes": "votes_last"})
+    first = s.groupby(["category", "candidate_id"]).head(1)[["category", "candidate_id", "ts", "votes"]] \
+        .rename(columns={"ts": "ts_first", "votes": "votes_first"})
+    q = last.assign(target=last["ts_last"] - pd.Timedelta(hours=hours)).sort_values("target")
+    ref = s[["category", "candidate_id", "ts", "votes"]].rename(columns={"ts": "ts_ref", "votes": "votes_ref"})
+    m = pd.merge_asof(q, ref.sort_values("ts_ref"), left_on="target", right_on="ts_ref",
+                      by=["category", "candidate_id"], direction="backward")
+    m = m.merge(first, on=["category", "candidate_id"], how="left")
+    m["ts_ref"] = m["ts_ref"].fillna(m["ts_first"])
+    m["votes_ref"] = m["votes_ref"].fillna(m["votes_first"])
+    m["gain"] = m["votes_last"] - m["votes_ref"]
+    m["window_h"] = (m["ts_last"] - m["ts_ref"]).dt.total_seconds() / 3600
+    m["rate_h"] = np.where(m["window_h"] > 0, m["gain"] / m["window_h"].where(m["window_h"] > 0, 1), 0.0)
+    return m[cols]
+
+
+def leaderboard(df, category, top_n=10, lookback_h=6):
+    """Bảng xếp hạng hiện tại + khoảng cách giữa các hạng và tới mốc Top N."""
+    d = df[df["category"] == category]
+    if d.empty:
+        return pd.DataFrame()
+    last = d.sort_values("ts").groupby("candidate_id").tail(1).copy()
+    last = last.sort_values(["votes", "rank"], ascending=[False, True]).reset_index(drop=True)
+    last["hạng"] = last["rank"].astype("Int64")
+    v = last["votes"]
+    last["cách hạng trên"] = (v.shift(1) - v).astype("Int64")
+    last["hơn hạng dưới"] = (v - v.shift(-1)).astype("Int64")
+    if len(last) > top_n:
+        # Dương = đang hơn hạng N+1 bao nhiêu vote; âm = còn thiếu bao nhiêu để vượt hạng N
+        v_top, v_next = v.iloc[top_n - 1], v.iloc[top_n]
+        inside = last.index < top_n
+        last[f"so với mốc Top {top_n}"] = np.where(inside, v - v_next, -(v_top - v + 1)).astype("int64")
+    for h in (1, 24):
+        w = window_gain(d, h)[["candidate_id", "gain", "window_h"]].rename(
+            columns={"gain": f"tăng {h}h", "window_h": f"_win{h}"})
+        last = last.merge(w, on="candidate_id", how="left")
+    r = window_gain(d, lookback_h)[["candidate_id", "rate_h"]]
+    last = last.merge(r, on="candidate_id", how="left")
+    last["Top"] = np.where(last.index < top_n, f"Top {top_n}", "")
+    return last
+
+
+def compare_to_base(lb, base_id, hours_left=None):
+    """So sánh mọi nghệ sĩ với nghệ sĩ làm mốc.
+
+    chênh lệch > 0: người đó đang HƠN mốc; < 0: đang KÉM mốc.
+    thay đổi 1h > 0: người đó vừa nới rộng/thu hẹp khoảng cách theo hướng có lợi cho họ.
+    giờ bắt kịp: nếu khoảng cách đang bị thu hẹp, sau bao nhiêu giờ thì hai bên bằng nhau
+    (theo tốc độ hiện tại); trống nếu khoảng cách đang giãn ra.
+    """
+    b = lb[lb["candidate_id"] == base_id].iloc[0]
+    out = lb[["candidate_id", "hạng", "name", "votes", "tăng 1h", "tăng 24h", "rate_h"]].copy()
+    out["chênh lệch"] = (out["votes"] - b["votes"]).astype("int64")
+    out["thay đổi 1h"] = out["tăng 1h"] - b["tăng 1h"]
+    rate_diff = out["rate_h"].fillna(0) - (0 if pd.isna(b["rate_h"]) else b["rate_h"])
+    closing = (out["chênh lệch"] * rate_diff) < 0
+    out["giờ bắt kịp"] = np.where(closing, out["chênh lệch"].abs() / rate_diff.abs().where(closing, 1), np.nan)
+    if hours_left is not None:
+        out["kịp trước khi đóng cổng"] = np.where(out["giờ bắt kịp"].notna(),
+                                                  np.where(out["giờ bắt kịp"] <= hours_left, "kịp", "không kịp"), "")
+    out["is_base"] = out["candidate_id"] == base_id
+    return out, b
+
+
+def candidate_summary(df, hourly, category):
+    """Mỗi nghệ sĩ: tổng tăng, TB/giờ, TB/ngày, giờ cao điểm."""
+    d = df[df["category"] == category]
+    if d.empty:
+        return pd.DataFrame()
+    s = d.sort_values("ts")
+    g = s.groupby("candidate_id")
+    out = pd.DataFrame({
+        "name": g["name"].last(),
+        "votes": g["votes"].last(),
+        "tăng từ khi theo dõi": g["votes"].last() - g["votes"].first(),
+        "số giờ theo dõi": (g["ts"].last() - g["ts"].first()).dt.total_seconds() / 3600,
+    })
+    hrs = out["số giờ theo dõi"].where(out["số giờ theo dõi"] > 0)
+    out["TB 1 giờ"] = out["tăng từ khi theo dõi"] / hrs
+    out["TB 1 ngày"] = out["TB 1 giờ"] * 24
+    h = hourly[(hourly["category"] == category) & (hourly["status"] == ST_OK)]
+    if not h.empty:
+        idx = h.groupby("candidate_id")["delta"].idxmax()
+        peak = h.loc[idx, ["candidate_id", "bucket", "delta"]].set_index("candidate_id")
+        out["giờ cao điểm"] = peak["bucket"]
+        out["vote giờ cao điểm"] = peak["delta"]
+    else:
+        out["giờ cao điểm"] = pd.NaT
+        out["vote giờ cao điểm"] = np.nan
+    return out.reset_index().sort_values("votes", ascending=False)
+
+
+def hour_of_day_profile(cat_hourly):
+    """Trung bình vote tăng theo khung giờ trong ngày (0-23), chỉ dùng giờ đủ dữ liệu."""
+    h = cat_hourly[cat_hourly["status"] == ST_OK]
+    if h.empty:
+        return pd.DataFrame(columns=["giờ", "TB vote", "số ngày"])
+    p = h.groupby(h["bucket"].dt.hour)["delta"].agg(["mean", "count"]).reset_index()
+    p.columns = ["giờ", "TB vote", "số ngày"]
+    return p
