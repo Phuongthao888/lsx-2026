@@ -1,0 +1,120 @@
+"""Vòng lặp thu thập: mỗi `poll_interval_minutes` lưu một snapshot cho từng hạng mục."""
+import logging
+import time
+from datetime import datetime, timedelta
+from logging.handlers import RotatingFileHandler
+
+from .api import FetchFailed, VoteApi
+from .config import TS_FMT, now_vn, resolve
+
+log = logging.getLogger("lsx.collector")
+
+
+def setup_logging():
+    logs = resolve("logs")
+    logs.mkdir(exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    if not root.handlers:
+        fh = RotatingFileHandler(logs / "collector.log", maxBytes=5_000_000, backupCount=5, encoding="utf-8")
+        fh.setFormatter(fmt)
+        sh = logging.StreamHandler()
+        sh.setFormatter(fmt)
+        root.addHandler(fh)
+        root.addHandler(sh)
+
+
+class Collector:
+    def __init__(self, cfg, store, api=None):
+        self.cfg = cfg
+        self.store = store
+        self.api = api or VoteApi(cfg)
+        self.interval = int(cfg.get("poll_interval_minutes", 5)) * 60
+        self.start = datetime.strptime(cfg["event_start_fallback"], TS_FMT)
+        self.end = datetime.strptime(cfg["event_end_fallback"], TS_FMT)
+        self.pending = []  # snapshot đã lấy được nhưng ghi vào kho bị lỗi -> ghi lại lượt sau
+
+    def refresh_meta(self):
+        try:
+            ev = self.api.events()
+        except FetchFailed as e:
+            log.error("Không đọc được thông tin sự kiện: %s", e)
+            return
+        self.start, self.end = ev["start"], ev["end"]
+        meta = {"event_start": ev["start"].strftime(TS_FMT), "event_end": ev["end"].strftime(TS_FMT),
+                "ended": ev["ended"], "meta_updated": now_vn().strftime(TS_FMT)}
+        meta.update({f"name:{k}": v for k, v in ev["events"].items()})
+        try:
+            self.store.set_meta(meta)
+        except Exception:
+            log.exception("Không ghi được meta")
+        log.info("Cổng bình chọn: %s -> %s", meta["event_start"], meta["event_end"])
+
+    def _flush_pending(self):
+        still = []
+        for item in self.pending:
+            try:
+                self.store.save_snapshot(*item)
+                self.store.log_run(item[0], item[1], "ok", 1, "ghi bù sau lỗi lưu trữ")
+            except Exception as e:
+                log.warning("Ghi bù vẫn lỗi: %s", e)
+                still.append(item)
+        self.pending = still
+
+    def collect_once(self):
+        self._flush_pending()
+        for cat in self.cfg["categories"]:
+            ts = now_vn()
+            try:
+                rows, attempts = self.api.vote_trends(cat)
+            except FetchFailed as e:
+                log.error("[%s] MẤT DỮ LIỆU lượt %s: %s", cat, ts, e)
+                self._safe_log_run(ts, cat, "error", e.attempts, str(e.last_error)[:300])
+                continue
+            try:
+                self.store.save_snapshot(ts, cat, rows)
+                self._safe_log_run(ts, cat, "ok", attempts, "")
+                log.info("[%s] %s: %d nghệ sĩ, tổng %d vote", cat, ts, len(rows), sum(r["votes"] for r in rows))
+            except Exception as e:
+                log.exception("[%s] Lỗi ghi lưu trữ, sẽ ghi bù", cat)
+                self.pending.append((ts, cat, rows))
+
+    def _safe_log_run(self, *args):
+        try:
+            self.store.log_run(*args)
+        except Exception:
+            log.exception("Không ghi được nhật ký lượt chạy")
+
+    def window_state(self, now):
+        if not self.cfg.get("only_during_event", True):
+            return "during"
+        if now < self.start - timedelta(minutes=10):
+            return "before"
+        if now > self.end + timedelta(minutes=int(self.cfg.get("grace_minutes_after_end", 60))):
+            return "after"
+        return "during"
+
+    def _sleep_to_next_slot(self):
+        # Canh theo mốc tròn 5 phút (…:00, :05, :10…), lệch 3 giây cho chắc.
+        time.sleep(self.interval - (time.time() % self.interval) + 3)
+
+    def run_forever(self):
+        last_meta = 0.0
+        announced = None
+        while True:
+            if time.time() - last_meta > 3600:
+                self.refresh_meta()
+                last_meta = time.time()
+            state = self.window_state(now_vn())
+            if state != announced:
+                log.info("Trạng thái: %s", {"before": "chờ mở cổng", "during": "đang thu thập",
+                                            "after": "đã đóng cổng, ngừng thu thập"}[state])
+                announced = state
+            if state == "during":
+                self.collect_once()
+                self._sleep_to_next_slot()
+            elif state == "before":
+                self._sleep_to_next_slot()
+            else:
+                time.sleep(3600)

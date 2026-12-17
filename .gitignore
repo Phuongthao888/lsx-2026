@@ -1,0 +1,13 @@
+# Bí mật: KHÔNG đưa lên git
+service_account.json
+*.json.key
+.env
+
+# Dữ liệu và log chạy local
+data/
+logs/
+
+__pycache__/
+*.pyc
+.venv/
+venv/

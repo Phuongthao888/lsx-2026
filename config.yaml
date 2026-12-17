@@ -1,0 +1,60 @@
+# Cấu hình tool theo dõi bình chọn Làn Sóng Xanh 2026
+# Các biến môi trường (hoặc file .env, xem .env.example) sẽ ghi đè giá trị trong file này:
+#   STORAGE, GSHEET_URL, GOOGLE_APPLICATION_CREDENTIALS, APP_PASSWORD
+
+tenant_id: nIm2rm
+api_base: https://eventista-platform-api.1vote.vn
+site_url: https://lansongxanh.1vote.vn
+
+# Hạng mục cần theo dõi: event id -> tên hiển thị
+categories:
+  EVENT_WigVk: "Nam ca sĩ/rapper được yêu thích nhất"
+  EVENT_jufqd: "Nữ ca sĩ/rapper được yêu thích nhất"
+
+poll_interval_minutes: 5
+
+# true = chỉ thu thập trong thời gian mở cổng (lấy từ API),
+# bắt đầu sớm hơn 10 phút để có mốc 0 và dừng sau khi đóng cổng `grace_minutes_after_end` phút
+only_during_event: true
+grace_minutes_after_end: 60
+
+# Dự phòng nếu chưa đọc được thời gian từ API (giờ Việt Nam)
+event_start_fallback: "2026-12-17 20:00:00"
+event_end_fallback: "2026-12-26 00:00:00"
+
+http:
+  timeout_seconds: 20
+  # Số giây chờ trước mỗi lần thử lại (3 phần tử = thử lại tối đa 3 lần)
+  backoff_seconds: [5, 15, 45]
+  user_agent: "lsx-vote-monitor/1.0 (read-only; 1 request/category/5 min)"
+
+storage:
+  backend: sqlite            # sqlite (chạy local) | gsheets (chạy trên Render)
+  sqlite_path: data/lsx.db
+  gsheet_id: ""              # để trống, cấu hình link sheet trong .env (GSHEET_URL)
+  credentials_file: service_account.json
+
+top_n: 10
+
+# Nghệ sĩ mặc định làm mốc so sánh (có thể đổi trên dashboard).
+# Hạng mục không có nghệ sĩ này thì mốc mặc định là hạng 1.
+baseline_artist: "LYHAN"
+
+# Hiển thị ở footer dashboard
+footer:
+  author: "cz.it.1"
+  sponsor: "wingsforlyhanfinal"
+
+pricing:
+  currency: VND
+  # Các gói vote: tự điền sau khi đăng nhập trang bình chọn và xem bảng giá.
+  # Ví dụ:
+  #   - {name: "Gói 10 vote", votes: 10, price: 10000}
+  #   - {name: "Gói 100 vote", votes: 100, price: 90000}
+  packages: []
+
+calculator:
+  # Tốc độ tăng của mỗi nghệ sĩ được tính trên N giờ gần nhất
+  lookback_hours: 6
+  # Cộng thêm % vote dự phòng
+  safety_margin_percent: 5

@@ -1,0 +1,200 @@
+"""Lưu snapshot: SQLite (local) hoặc Google Sheets (Render).
+
+Cả hai backend có cùng giao diện:
+  save_snapshot(ts, category, rows)    rows = [{candidate_id, name, votes, rank}]
+  log_run(ts, category, status, attempts, error)
+  load_snapshots() -> DataFrame[ts, category, candidate_id, name, votes, rank]
+  load_runs()      -> DataFrame[ts, category, status, attempts, error]
+  set_meta(dict) / get_meta() -> dict
+"""
+import logging
+import sqlite3
+
+import pandas as pd
+
+from .config import TS_FMT, resolve
+
+log = logging.getLogger("lsx.storage")
+
+SNAP_COLS = ["ts", "category", "candidate_id", "name", "votes", "rank"]
+RUN_COLS = ["ts", "category", "status", "attempts", "error"]
+
+
+def make_store(cfg):
+    st = cfg["storage"]
+    if st["backend"] == "gsheets":
+        if not st.get("gsheet_id"):
+            raise RuntimeError("STORAGE=gsheets nhưng chưa cấu hình GSHEET_URL trong .env")
+        return SheetsStore(st["gsheet_id"], resolve(st["credentials_file"]), list(cfg["categories"]))
+    return SqliteStore(resolve(st.get("sqlite_path", "data/lsx.db")))
+
+
+def _fmt(ts):
+    return ts.strftime(TS_FMT) if hasattr(ts, "strftime") else str(ts)
+
+
+# --------------------------------------------------------------------------- SQLite
+class SqliteStore:
+    def __init__(self, path):
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self._conn() as c:
+            c.executescript("""
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS snapshots (
+                    ts TEXT NOT NULL, category TEXT NOT NULL, candidate_id TEXT NOT NULL,
+                    name TEXT, votes INTEGER NOT NULL, rank INTEGER,
+                    PRIMARY KEY (ts, category, candidate_id));
+                CREATE TABLE IF NOT EXISTS runs (
+                    ts TEXT NOT NULL, category TEXT NOT NULL, status TEXT NOT NULL,
+                    attempts INTEGER, error TEXT);
+                CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+            """)
+
+    def _conn(self):
+        return sqlite3.connect(self.path, timeout=30)
+
+    def save_snapshot(self, ts, category, rows):
+        t = _fmt(ts)
+        with self._conn() as c:
+            c.executemany(
+                "INSERT OR REPLACE INTO snapshots VALUES (?,?,?,?,?,?)",
+                [(t, category, r["candidate_id"], r["name"], r["votes"], r["rank"]) for r in rows])
+
+    def log_run(self, ts, category, status, attempts, error=""):
+        with self._conn() as c:
+            c.execute("INSERT INTO runs VALUES (?,?,?,?,?)", (_fmt(ts), category, status, attempts, error))
+
+    def load_snapshots(self):
+        with self._conn() as c:
+            return pd.read_sql_query(f"SELECT {','.join(SNAP_COLS)} FROM snapshots", c)
+
+    def load_runs(self):
+        with self._conn() as c:
+            return pd.read_sql_query(f"SELECT {','.join(RUN_COLS)} FROM runs", c)
+
+    def set_meta(self, d):
+        with self._conn() as c:
+            c.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", [(k, str(v)) for k, v in d.items()])
+
+    def get_meta(self):
+        with self._conn() as c:
+            return dict(c.execute("SELECT key, value FROM meta").fetchall())
+
+
+# --------------------------------------------------------------------------- Google Sheets
+class SheetsStore:
+    """Lưu dạng ngang để giảm số ô: mỗi lượt thu thập = 1 dòng, mỗi nghệ sĩ = 1 cột.
+
+    Worksheet:  candidates | runs | meta | votes_<event> | rank_<event>
+    """
+
+    def __init__(self, sheet_id, credentials_file, categories):
+        import gspread
+
+        self._gspread = gspread
+        gc = gspread.service_account(filename=str(credentials_file))
+        self.sh = gc.open_by_key(sheet_id)
+        self.categories = categories
+        existing = {ws.title: ws for ws in self.sh.worksheets()}
+        self.ws = {}
+        self.headers = {}
+        specs = {"candidates": ["category", "candidate_id", "name"], "runs": RUN_COLS, "meta": ["key", "value"]}
+        for cat in categories:
+            specs[f"votes_{cat}"] = ["ts"]
+            specs[f"rank_{cat}"] = ["ts"]
+        for title, header in specs.items():
+            ws = existing.get(title)
+            if ws is None:
+                ws = self.sh.add_worksheet(title=title, rows=100, cols=max(len(header), 2))
+                ws.update(range_name="A1", values=[header])
+                self.headers[title] = list(header)
+            else:
+                self.headers[title] = ws.row_values(1) or list(header)
+            self.ws[title] = ws
+        # Sheet mặc định "Sheet1"/"Trang tính1" không dùng tới: để nguyên, không xoá.
+
+    def _ensure_columns(self, title, ids):
+        header = self.headers[title]
+        missing = [i for i in ids if i not in header]
+        if not missing:
+            return header
+        ws = self.ws[title]
+        need = len(header) + len(missing)
+        if need > ws.col_count:
+            ws.add_cols(need - ws.col_count)
+        start = self._gspread.utils.rowcol_to_a1(1, len(header) + 1)
+        ws.update(range_name=start, values=[missing])
+        header.extend(missing)
+        return header
+
+    def save_snapshot(self, ts, category, rows):
+        t = _fmt(ts)
+        ids = [r["candidate_id"] for r in rows]
+        known = {(category, cid) for cid in self.headers[f"votes_{category}"][1:]}
+        new_cands = [[category, r["candidate_id"], r["name"]] for r in rows if (category, r["candidate_id"]) not in known]
+        for kind, field in (("votes", "votes"), ("rank", "rank")):
+            title = f"{kind}_{category}"
+            header = self._ensure_columns(title, ids)
+            by_id = {r["candidate_id"]: r[field] for r in rows}
+            line = [t] + [by_id.get(cid, "") for cid in header[1:]]
+            self.ws[title].append_rows([line], value_input_option="RAW", table_range="A1")
+        if new_cands:
+            self.ws["candidates"].append_rows(new_cands, value_input_option="RAW", table_range="A1")
+
+    def log_run(self, ts, category, status, attempts, error=""):
+        self.ws["runs"].append_rows([[_fmt(ts), category, status, attempts, error]],
+                                    value_input_option="RAW", table_range="A1")
+
+    def _read_all(self, titles):
+        res = self.sh.values_batch_get([f"'{t}'" for t in titles],
+                                       params={"valueRenderOption": "UNFORMATTED_VALUE"})
+        return {t: vr.get("values", []) for t, vr in zip(titles, res.get("valueRanges", []))}
+
+    def load_snapshots(self):
+        titles = ["candidates"] + [f"{k}_{c}" for c in self.categories for k in ("votes", "rank")]
+        data = self._read_all(titles)
+        cand = data["candidates"][1:]
+        names = {(r[0], str(r[1])): r[2] for r in cand if len(r) >= 3}
+        frames = []
+        for cat in self.categories:
+            long = {}
+            for kind in ("votes", "rank"):
+                values = data[f"{kind}_{cat}"]
+                if len(values) < 2:
+                    break
+                header = [str(h) for h in values[0]]
+                width = len(header)
+                body = [list(r) + [""] * (width - len(r)) for r in values[1:]]
+                df = pd.DataFrame([r[:width] for r in body], columns=header)
+                m = df.melt(id_vars="ts", var_name="candidate_id", value_name=kind)
+                m[kind] = pd.to_numeric(m[kind].replace("", None), errors="coerce")
+                long[kind] = m.dropna(subset=[kind])
+            if len(long) < 2:
+                continue
+            df = long["votes"].merge(long["rank"], on=["ts", "candidate_id"], how="left")
+            df["category"] = cat
+            df["name"] = [names.get((cat, cid), cid) for cid in df["candidate_id"]]
+            frames.append(df)
+        if not frames:
+            return pd.DataFrame(columns=SNAP_COLS)
+        out = pd.concat(frames, ignore_index=True)
+        out["ts"] = out["ts"].astype(str)
+        return out[SNAP_COLS]
+
+    def load_runs(self):
+        values = self._read_all(["runs"])["runs"]
+        if len(values) < 2:
+            return pd.DataFrame(columns=RUN_COLS)
+        rows = [list(r) + [""] * (len(RUN_COLS) - len(r)) for r in values[1:]]
+        return pd.DataFrame([r[:len(RUN_COLS)] for r in rows], columns=RUN_COLS)
+
+    def set_meta(self, d):
+        merged = {**self.get_meta(), **{k: str(v) for k, v in d.items()}}
+        ws = self.ws["meta"]
+        ws.clear()
+        ws.update(range_name="A1", values=[["key", "value"]] + [[k, v] for k, v in merged.items()])
+
+    def get_meta(self):
+        values = self._read_all(["meta"])["meta"]
+        return {str(r[0]): str(r[1]) for r in values[1:] if len(r) >= 2}
