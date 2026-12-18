@@ -31,7 +31,7 @@ def setup_logging():
         root.addHandler(sh)
 
 
-MIN_INTERVAL_SECONDS = 30
+MIN_INTERVAL_SECONDS = 10
 MAX_INTERVAL_SECONDS = 3600
 
 

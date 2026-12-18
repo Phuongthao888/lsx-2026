@@ -29,6 +29,10 @@ SHEET_CELL_LIMIT = 10_000_000          # ô / file
 SHEET_WRITE_PER_MIN = 60               # request ghi / phút / người dùng (service account)
 SHEET_READ_PER_MIN = 60                # request đọc / phút / người dùng
 
+# Cột "Tăng trong W giây" và gộp biểu đồ: giới hạn người dùng được chọn
+WIN_MIN_SECONDS, WIN_MAX_SECONDS = 10, 7 * 86400
+BUCKET_MAX_COUNT = 3000                # số cột tối đa trên 1 biểu đồ
+
 
 def records(df):
     """DataFrame -> list[dict] an toàn cho JSON (NaN -> null, thời gian -> chuỗi)."""
@@ -45,6 +49,7 @@ class DataService:
     def __init__(self, cfg):
         self.cfg = cfg
         self.default_interval = int(cfg.get("poll_interval_minutes", 5)) * 60
+        self.default_gain_window = int(cfg.get("gain_window_seconds", 300))
         self.inprocess = False  # collector chạy trong tiến trình web?
         self.top_n = int(cfg.get("top_n", 10))
         self._lock = threading.RLock()
@@ -141,21 +146,38 @@ class DataService:
     def schedule(self):
         return stats.Schedule(self.default_interval, self.interval_history())
 
-    def set_interval(self, seconds):
-        seconds = int(seconds)
-        if not MIN_INTERVAL_SECONDS <= seconds <= MAX_INTERVAL_SECONDS:
-            raise ValueError(f"Chu kỳ phải từ {MIN_INTERVAL_SECONDS} đến {MAX_INTERVAL_SECONDS} giây")
-        hist = [[t.strftime(TS_FMT), sec] for t, sec in self.interval_history()]
-        hist.append([now_vn().strftime(TS_FMT), seconds])
-        upd = {"poll_interval_seconds": str(seconds), "interval_history": json.dumps(hist[-200:])}
+    def gain_window_seconds(self):
+        """Khoảng mặc định của cột "Tăng trong W" (admin đặt; người xem có thể đổi riêng trên trình duyệt)."""
+        v = self.meta.get("gain_window_seconds")
+        try:
+            return int(float(v)) if v else self.default_gain_window
+        except ValueError:
+            return self.default_gain_window
+
+    def set_interval(self, seconds=None, gain_window=None):
+        upd = {}
+        if seconds is not None and int(seconds) != self.interval_seconds():
+            seconds = int(seconds)
+            if not MIN_INTERVAL_SECONDS <= seconds <= MAX_INTERVAL_SECONDS:
+                raise ValueError(f"Chu kỳ phải từ {MIN_INTERVAL_SECONDS} đến {MAX_INTERVAL_SECONDS} giây")
+            hist = [[t.strftime(TS_FMT), sec] for t, sec in self.interval_history()]
+            hist.append([now_vn().strftime(TS_FMT), seconds])
+            upd.update({"poll_interval_seconds": str(seconds), "interval_history": json.dumps(hist[-200:])})
+        if gain_window is not None:
+            gain_window = int(gain_window)
+            if not WIN_MIN_SECONDS <= gain_window <= WIN_MAX_SECONDS:
+                raise ValueError(f"Khoảng 'Tăng trong' phải từ {WIN_MIN_SECONDS} giây đến {WIN_MAX_SECONDS // 86400} ngày")
+            upd["gain_window_seconds"] = str(gain_window)
+        if not upd:
+            return
         self.store().set_meta(upd)
         with self._lock:
             self.meta.update(upd)
             self.version += 1
             self._cache.clear()
-        if self.collector:
+        if self.collector and "poll_interval_seconds" in upd:
             self.collector.wake.set()
-        log.info("Admin đổi chu kỳ thu thập thành %d giây", seconds)
+        log.info("Admin đổi cài đặt: %s", {k: v for k, v in upd.items() if k != "interval_history"})
 
     def _cached(self, key, fn):
         k = (self.version, key)
@@ -203,8 +225,10 @@ class DataService:
             }
         return self._cached("base", build)
 
-    def leaderboard(self, cat, lookback):
-        return self._cached(("lb", cat, lookback), lambda: stats.leaderboard(self.df, cat, self.top_n, lookback))
+    def leaderboard(self, cat, lookback, win=None):
+        win = win or self.gain_window_seconds()
+        return self._cached(("lb", cat, lookback, win),
+                            lambda: stats.leaderboard(self.df, cat, self.top_n, lookback, win))
 
     def live_roster(self, cat):
         """Danh sách nghệ sĩ + số vote lấy trực tiếp từ API (cache 5 phút), dùng khi kho chưa có snapshot."""
@@ -219,14 +243,15 @@ class DataService:
         self._roster[cat] = (time.time(), ts, rows)
         return ts, rows
 
-    def _cat_data(self, cat, lookback):
+    def _cat_data(self, cat, lookback, win=None):
         """(bảng xếp hạng, dữ liệu của hạng mục, thời điểm xem trước hoặc None)."""
+        win = win or self.gain_window_seconds()
         d = self.df[self.df["category"] == cat]
         if not d.empty:
-            return self.leaderboard(cat, lookback), d, None
+            return self.leaderboard(cat, lookback, win), d, None
         ts, rows = self.live_roster(cat)
         pdf = stats.prepare(pd.DataFrame([{**r, "ts": ts.strftime(TS_FMT), "category": cat} for r in rows]))
-        return stats.leaderboard(pdf, cat, self.top_n, lookback), pdf, ts
+        return stats.leaderboard(pdf, cat, self.top_n, lookback, win), pdf, ts
 
     def default_base_id(self, lb):
         want = str(self.cfg.get("baseline_artist", "")).strip().lower()
@@ -242,6 +267,8 @@ class DataService:
             "event_start": start.strftime(TS_FMT), "event_end": end.strftime(TS_FMT),
             "now": now_vn().strftime(TS_FMT),
             "top_n": self.top_n, "interval_seconds": self.interval_seconds(),
+            "gain_window_seconds": self.gain_window_seconds(),
+            "win_min": WIN_MIN_SECONDS, "win_max": WIN_MAX_SECONDS,
             "baseline_artist": self.cfg.get("baseline_artist", ""),
             "lookback_default": int(self.cfg["calculator"].get("lookback_hours", 6)),
             "margin_default": int(self.cfg["calculator"].get("safety_margin_percent", 5)),
@@ -252,9 +279,10 @@ class DataService:
         }
 
     # ------------------------------------------------------------------ API: hạng mục
-    def category_payload(self, cat, lookback, base_id=None, packages=None):
+    def category_payload(self, cat, lookback, base_id=None, packages=None, win=None):
+        win = win or self.gain_window_seconds()
         try:
-            lb, d, preview_ts = self._cat_data(cat, lookback)
+            lb, d, preview_ts = self._cat_data(cat, lookback, win)
         except Exception as e:
             log.warning("Không lấy được danh sách nghệ sĩ %s: %s", cat, e)
             return {"empty": True, "error": str(e)}
@@ -271,18 +299,21 @@ class DataService:
             summary["vnd_day_high"] = summary["TB 1 ngày"] * rr[1]
         pos = int(cmp.index[cmp["is_base"]][0])
         top_col = f"so với mốc Top {self.top_n}"
+        actual = lb["_win_s"].dropna()
         return {
             "empty": False,
             "preview": None if preview_ts is None else preview_ts.strftime(TS_FMT),
+            "gain_window": {"requested": win, "actual": float(actual.median()) if len(actual) else None},
             "hours_left": hl,
             "metrics": {
                 "total": float(lb["votes"].sum()), "gain_1h": float(lb["tăng 1h"].sum()), "gain_24h": g24,
                 "window_24h": float(lb["_win24"].max()), "vnd_24h": money.estimate_vnd(g24, pkgs),
             },
             "leaderboard": records(lb.rename(columns={top_col: "top_gap", "cách hạng trên": "gap_above",
-                                                      "tăng 1h": "gain_1h", "tăng 24h": "gain_24h", "hạng": "rank_api"})
+                                                      "tăng 1h": "gain_1h", "tăng 24h": "gain_24h", "hạng": "rank_api",
+                                                      "tăng W": "gain_w", "_win_s": "win_s"})
                                    [["candidate_id", "rank_api", "name", "votes", "gap_above"]
-                                    + (["top_gap"] if top_col in lb else []) + ["gain_1h", "gain_24h", "rate_h"]]),
+                                    + (["top_gap"] if top_col in lb else []) + ["gain_1h", "gain_24h", "rate_h", "gain_w", "win_s", "rate_s"]]),
             "base": {
                 "candidate_id": base_id, "name": b["name"], "rank": int(b["hạng"]), "votes": float(b["votes"]),
                 "position": pos,
@@ -293,31 +324,50 @@ class DataService:
             },
             "compare": records(cmp.rename(columns={"hạng": "rank_api", "chênh lệch": "diff", "thay đổi 1h": "diff_change_1h",
                                                    "giờ bắt kịp": "catch_up_h", "kịp trước khi đóng cổng": "in_time",
-                                                   "tăng 1h": "gain_1h", "tăng 24h": "gain_24h"})),
+                                                   "tăng 1h": "gain_1h", "tăng 24h": "gain_24h",
+                                                   "tăng W": "gain_w", "_win_s": "win_s"})),
             "summary": records(summary.rename(columns={
                 "tăng từ khi theo dõi": "gain_total", "số giờ theo dõi": "hours_tracked", "TB 1 giờ": "avg_h",
                 "TB 1 ngày": "avg_day", "giờ cao điểm": "peak_hour", "vote giờ cao điểm": "peak_votes"})),
             "vote_price_range": rr,
         }
 
-    def series_payload(self, cat, ids=()):
+    def series_payload(self, cat, ids=(), bucket=3600, span=0):
+        """bucket: gộp mỗi bao nhiêu giây (>= chu kỳ thu thập); span: chỉ xem `span` giây gần nhất (0 = toàn bộ)."""
         base = self._base()
         hc = base["hourly_cat"][base["hourly_cat"]["category"] == cat]
         dc = base["daily_cat"][base["daily_cat"]["category"] == cat]
+        bucket = int(bucket)
+        floor_s = self.interval_seconds()
+        clamped = bucket < floor_s
+        bucket = max(bucket, floor_s)
+        iv = base["iv"][base["iv"]["category"] == cat]
+        d_cat = self.df[self.df["category"] == cat]
+        start = None
+        if span and not d_cat.empty:
+            start = d_cat["ts"].max() - pd.Timedelta(seconds=int(span))
+            iv = iv[iv["ts"] > start]
+            d_cat = d_cat[d_cat["ts"] >= start]
+        n_buckets = 0 if iv.empty else (iv["ts"].max() - iv["ts"].min()).total_seconds() / bucket
+        if n_buckets > BUCKET_MAX_COUNT:
+            return {"error": f"Quá nhiều cột ({int(n_buckets):,}). Hãy gộp theo khoảng dài hơn hoặc xem khoảng thời gian ngắn hơn."
+                    .replace(",", "."), "bucket_seconds": bucket}
+        bc = self._cached(("bucket_cat", cat, bucket, span), lambda: stats.bucketed(iv, bucket, False))
         out = {
+            "bucket_seconds": bucket, "bucket_clamped": clamped, "span_seconds": int(span or 0),
+            "buckets": records(bc[["bucket", "delta", "status"]]),
             "hourly": records(hc[["bucket", "delta", "status"]]),
             "daily": records(dc[["bucket", "delta", "status"]]),
             "profile": records(stats.hour_of_day_profile(hc).rename(columns={"giờ": "hour", "TB vote": "avg", "số ngày": "days"})),
             "gaps": records(stats.gap_list(self.df[self.df["category"] == cat], self.schedule())
                             .rename(columns={"từ": "from", "đến": "to", "số phút": "minutes"})),
         }
-        if ids and not self.df.empty:
-            h = base["hourly_c"]
-            h = h[(h["category"] == cat) & h["candidate_id"].isin(ids)]
+        if ids and not d_cat.empty:
+            h = stats.bucketed(iv[iv["candidate_id"].isin(ids)], bucket, True)
             out["artist_hourly"] = records(h[["candidate_id", "name", "bucket", "delta", "status"]])
-            d = self.df[(self.df["category"] == cat) & self.df["candidate_id"].isin(ids)]
-            # Tổng vote cuối mỗi giờ (giờ không có snapshot -> trống)
-            cum = (d.assign(bucket=d["ts"].dt.floor("h")).sort_values("ts")
+            d = d_cat[d_cat["candidate_id"].isin(ids)]
+            # Tổng vote cuối mỗi khoảng (khoảng không có snapshot -> trống)
+            cum = (d.assign(bucket=d["ts"].dt.floor(f"{bucket}s")).sort_values("ts")
                    .groupby(["candidate_id", "name", "bucket"])["votes"].last().reset_index())
             out["artist_total"] = records(cum)
         return out
@@ -383,6 +433,9 @@ class DataService:
         return {
             "interval_seconds": self.interval_seconds(),
             "default_seconds": self.default_interval,
+            "gain_window_seconds": self.gain_window_seconds(),
+            "gain_window_default": self.default_gain_window,
+            "win_min": WIN_MIN_SECONDS, "win_max": WIN_MAX_SECONDS,
             "history": [[t.strftime(TS_FMT), sec] for t, sec in self.interval_history()],
             "min_seconds": MIN_INTERVAL_SECONDS, "max_seconds": MAX_INTERVAL_SECONDS,
             "storage": self.cfg["storage"]["backend"], "sheets": sheets,

@@ -13,6 +13,9 @@ categories:
 
 poll_interval_minutes: 5
 
+# Cột "Tăng trong W giây" trên dashboard: giá trị mặc định (đổi được ở /admin; người xem cũng chỉnh riêng được)
+gain_window_seconds: 300
+
 # true = chỉ thu thập trong thời gian mở cổng (lấy từ API),
 # bắt đầu sớm hơn 10 phút để có mốc 0 và dừng sau khi đóng cổng `grace_minutes_after_end` phút
 only_during_event: true

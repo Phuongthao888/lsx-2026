@@ -80,6 +80,19 @@
     </p>
 
     <div class="card">
+      <div class="card-head"><h2>Mặc định cột "Tăng trong" trên dashboard</h2></div>
+      <div class="card-body">
+        <div class="controls" style="align-items:flex-end">
+          <label class="field"><span>Giá trị</span><input class="input" id="winValue" type="number" min="1" step="1" style="width:140px"></label>
+          <label class="field"><span>Đơn vị</span>
+            <select class="select" id="winUnit" style="min-width:120px"><option value="1">giây</option><option value="60">phút</option><option value="3600">giờ</option></select></label>
+          <button class="btn btn-primary" id="winSave" type="button">Lưu mặc định</button>
+        </div>
+        <p class="note" id="winNote"></p>
+      </div>
+    </div>
+
+    <div class="card">
       <div class="card-head"><h2>Lịch sử thay đổi chu kỳ</h2></div>
       <div class="table-wrap"><table class="data" id="histTable"></table></div>
     </div>

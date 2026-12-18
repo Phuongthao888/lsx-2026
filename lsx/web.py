@@ -108,19 +108,20 @@ def _packages(raw):
 
 @app.get("/api/category/{cat}")
 def category(cat: str, lookback: int = Query(6, ge=1, le=72), base: str | None = None,
-             packages: str | None = None):
+             packages: str | None = None, win: int | None = Query(None, ge=10, le=7 * 86400)):
     if cat not in cfg["categories"]:
         return JSONResponse({"error": "Không có hạng mục này"}, status_code=404)
     svc.ensure_fresh()
-    return svc.category_payload(cat, lookback, base, _packages(packages))
+    return svc.category_payload(cat, lookback, base, _packages(packages), win)
 
 
 @app.get("/api/category/{cat}/series")
-def series(cat: str, ids: str = ""):
+def series(cat: str, ids: str = "", bucket: int = Query(3600, ge=10, le=7 * 86400),
+           span: int = Query(0, ge=0, le=60 * 86400)):
     if cat not in cfg["categories"]:
         return JSONResponse({"error": "Không có hạng mục này"}, status_code=404)
     svc.ensure_fresh()
-    return svc.series_payload(cat, tuple(i for i in ids.split(",") if i))
+    return svc.series_payload(cat, tuple(i for i in ids.split(",") if i), bucket, span)
 
 
 class CalcIn(BaseModel):
@@ -188,15 +189,16 @@ def admin_settings():
     return svc.admin_payload()
 
 
-class IntervalIn(BaseModel):
-    seconds: int
+class SettingsIn(BaseModel):
+    seconds: int | None = None              # chu kỳ lấy dữ liệu
+    gain_window_seconds: int | None = None  # mặc định cột "Tăng trong W"
 
 
 @app.post("/admin/api/settings")
-def admin_save(body: IntervalIn):
+def admin_save(body: SettingsIn):
     svc.ensure_fresh()
     try:
-        svc.set_interval(body.seconds)
+        svc.set_interval(body.seconds, body.gain_window_seconds)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     except Exception as e:

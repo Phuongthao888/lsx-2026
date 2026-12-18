@@ -55,8 +55,16 @@
       </div>
       <div class="controls">
         <label class="field"><span>Nghệ sĩ làm mốc so sánh</span><select class="select" id="baseSelect"></select></label>
-        <label class="field" title="Tốc độ tăng của mỗi nghệ sĩ được tính trên số giờ gần nhất này">
-          <span>Tốc độ tính trên (giờ)</span><input class="input input-sm" id="lookback" type="number" min="1" max="72">
+        <div class="field" title="Cột “Tăng trong …” và “Tốc độ (vote/giây)”: vote tăng trong khoảng thời gian gần nhất này">
+          <span>Tăng trong</span>
+          <div class="inline-inputs">
+            <input class="input input-sm" id="winValue" type="number" min="1" step="1" aria-label="Khoảng thời gian">
+            <select class="select select-sm" id="winUnit" aria-label="Đơn vị"><option value="1">giây</option><option value="60">phút</option><option value="3600">giờ</option></select>
+            <button class="btn btn-outline btn-reset" id="winReset" type="button" title="Về mặc định do admin đặt">↺</button>
+          </div>
+        </div>
+        <label class="field" title="Dùng để dự báo “Bắt kịp sau” và trong Máy tính chi phí">
+          <span>Dự báo theo (giờ gần nhất)</span><input class="input input-sm" id="lookback" type="number" min="1" max="72">
         </label>
       </div>
     </div>
@@ -104,9 +112,23 @@
 
     <!-- Theo giờ / ngày -->
     <section class="panel" data-panel="charts" hidden>
+      <div class="controls chart-controls">
+        <div class="field"><span>Gộp mỗi</span>
+          <div class="inline-inputs">
+            <input class="input input-sm" id="bucketValue" type="number" min="1" step="1" aria-label="Gộp mỗi">
+            <select class="select select-sm" id="bucketUnit" aria-label="Đơn vị gộp"><option value="1">giây</option><option value="60">phút</option><option value="3600">giờ</option><option value="86400">ngày</option></select>
+          </div></div>
+        <div class="field"><span>Xem trong</span>
+          <div class="inline-inputs">
+            <input class="input input-sm" id="spanValue" type="number" min="0" step="1" aria-label="Xem trong" placeholder="tất cả">
+            <select class="select select-sm" id="spanUnit" aria-label="Đơn vị khoảng xem"><option value="60">phút gần nhất</option><option value="3600">giờ gần nhất</option><option value="86400">ngày gần nhất</option></select>
+          </div></div>
+        <div class="chips" id="bucketPresets"></div>
+      </div>
+      <div id="seriesAlert"></div>
       <div class="card">
-        <div class="card-head"><h2>Toàn hạng mục: vote tăng theo giờ</h2></div>
-        <div class="card-body"><div class="chart-box"><canvas id="hourlyChart" role="img" aria-label="Vote tăng theo giờ"></canvas></div>
+        <div class="card-head"><h2 id="bucketTitle">Toàn hạng mục: vote tăng theo giờ</h2></div>
+        <div class="card-body"><div class="chart-box"><canvas id="hourlyChart" role="img" aria-label="Vote tăng theo khoảng thời gian đã chọn"></canvas></div>
           <p class="note" id="hourlyNote"></p></div>
       </div>
       <div class="grid">
@@ -119,14 +141,14 @@
         <div class="card-head"><h2>So sánh nghệ sĩ</h2>
           <div class="chips" id="artistMode">
             <button class="chip on" data-mode="total">Tổng vote</button>
-            <button class="chip" data-mode="hourly">Vote tăng theo giờ</button>
+            <button class="chip" data-mode="hourly" id="artistModeDelta">Vote tăng mỗi khoảng</button>
           </div>
         </div>
         <div class="card-body">
           <p class="note" style="margin:0 0 8px">Chọn tối đa 8 nghệ sĩ:</p>
           <div class="chips" id="artistPicker"></div>
           <div class="chart-box" style="margin-top:12px;height:340px"><canvas id="artistChart" role="img" aria-label="So sánh nghệ sĩ"></canvas></div>
-          <p class="note">Đường bị ngắt ở những giờ không có dữ liệu.</p>
+          <p class="note">Đường bị ngắt ở những khoảng không có dữ liệu.</p>
         </div>
       </div>
     </section>

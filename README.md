@@ -132,8 +132,15 @@ Gói Free có 750 giờ mỗi tháng, đủ cho 1 service chạy 24/7. Khi Rende
 - **Nghệ sĩ làm mốc so sánh** (ô chọn ngay dưới tiêu đề): mặc định là **LYHAN** (đổi mặc định ở `baseline_artist` trong `config.yaml`). Có thể chọn bất kỳ nghệ sĩ nào. Mỗi hạng mục nhớ mốc riêng, kể cả khi chuyển qua lại trên navbar.
 - Tab **So sánh với &lt;mốc&gt;** gồm:
   - Hạng của mốc, khoảng cách tới Top 1, tới người ngay trên, tới người ngay dưới, so với mốc Top 10.
-  - Bảng chênh lệch vote giữa mốc và từng nghệ sĩ khác: **▲ +số màu xanh** nghĩa là nghệ sĩ đó đang **hơn** mốc, **▼ −số màu đỏ** nghĩa là đang **kém** mốc. Bảng còn có khoảng cách thay đổi trong 1 giờ qua, và dự kiến sau bao nhiêu giờ thì bắt kịp nhau.
+  - Bảng chênh lệch vote giữa mốc và từng nghệ sĩ khác: **▲ +số màu xanh** nghĩa là nghệ sĩ đó đang **hơn** mốc, **▼ −số màu đỏ** nghĩa là đang **kém** mốc. Ngay sau cột chênh lệch là 2 cột:
+    - **Tăng trong N giây**: số vote tăng trong N giây gần nhất, hiện dạng **+số** màu xanh.
+    - **Tốc độ (vote/giây)**: số vote tăng chia cho số giây.
+
+    N do admin đặt mặc định ở `/admin`. Người xem có thể đổi riêng trong ô **Tăng trong** (giây/phút/giờ), giá trị đó lưu trên trình duyệt của họ; bấm ↺ để quay về mặc định. Nếu N ngắn hơn chu kỳ lấy dữ liệu (ví dụ chọn 10 giây nhưng hệ thống lấy số mỗi 5 phút), số hiển thị là vote tăng giữa 2 lần lấy số gần nhất, và có ghi chú dưới bảng.
+  - Bảng còn có khoảng cách thay đổi trong 1 giờ qua, và dự kiến sau bao nhiêu giờ thì bắt kịp nhau (theo ô **Dự báo theo (giờ gần nhất)**).
   - Biểu đồ chênh lệch.
+- Tab **Theo giờ / ngày**: người xem tự chọn **Gộp mỗi** bao lâu (giây/phút/giờ/ngày, có nút chọn nhanh 30 giây, 5 phút, 15 phút, 1 giờ, 6 giờ, 1 ngày) và **Xem trong** bao lâu gần nhất (để trống thì xem toàn bộ). Không gộp nhỏ hơn chu kỳ lấy dữ liệu được; nếu chọn nhỏ hơn, hệ thống tự dùng chu kỳ và báo lại.
+- Mọi mốc thời gian để xem đều do người xem tự chỉnh, chỉ riêng **chu kỳ lấy số từ trang bình chọn** là do admin quyết định ở `/admin`.
 - Máy tính chi phí và biểu đồ so sánh nghệ sĩ mặc định chọn sẵn nghệ sĩ làm mốc.
 - Footer ghi nhà tài trợ, sửa ở mục `footer` trong `config.yaml`.
 
@@ -142,10 +149,11 @@ Gói Free có 750 giờ mỗi tháng, đủ cho 1 service chạy 24/7. Khi Rende
 Mặc định hệ thống lấy số vote **mỗi 5 phút** (`poll_interval_minutes` trong `config.yaml`). Muốn đổi thì vào `https://<địa-chỉ>/admin`, đăng nhập bằng `ADMIN_PASSWORD` (tên đăng nhập gõ gì cũng được), chọn số giây hoặc số phút rồi bấm **Lưu**.
 
 - Chu kỳ mới có hiệu lực **ngay**, không cần khởi động lại. Chu kỳ được lưu vào sheet, nên deploy lại cũng không mất.
-- Chu kỳ cho phép từ **30 giây đến 60 phút**.
+- Chu kỳ cho phép từ **10 giây đến 60 phút**.
+- Cũng trong `/admin`, đặt được giá trị mặc định cho cột **Tăng trong N giây** trên dashboard.
 - Khi bạn gõ số, trang tính luôn tác động lên giới hạn Google Sheets và cảnh báo nếu chu kỳ quá ngắn:
-  - **Lượt ghi**: Google cho khoảng **60 lượt ghi mỗi phút** cho mỗi service account. Mỗi lượt thu thập ghi 6 request (2 hạng mục × 3), nên 30 giây là 12 lượt/phút, vẫn an toàn.
-  - **Số ô**: mỗi file tối đa **10 triệu ô**. Mỗi lượt thêm khoảng 220 ô. Chạy 30 giây suốt 8 ngày còn lại sẽ thêm khoảng 5 triệu ô, gần chạm giới hạn. Trang sẽ báo nếu dự kiến vượt.
+  - **Lượt ghi**: Google cho khoảng **60 lượt ghi mỗi phút** cho mỗi service account. Mỗi lượt thu thập ghi 6 request (2 hạng mục × 3), nên 30 giây là 12 lượt/phút và 10 giây là 36 lượt/phút, vẫn dưới giới hạn.
+  - **Số ô**: mỗi file tối đa **10 triệu ô**. Mỗi lượt thêm khoảng 220 ô. Chạy 30 giây suốt 8 ngày sẽ thêm khoảng 5 triệu ô. Chạy 10 giây thì sẽ **vượt** giới hạn nếu còn nhiều ngày, nên trang sẽ chặn không cho lưu. Gần lúc đóng cổng thì mới dùng được 10 giây.
   - **Chặn IP**: gọi 1VOTE dày hơn 1 phút làm tăng nguy cơ bị chặn.
   - **RAM**: gói Free trên Render chỉ có 512 MB.
 - Trang cũng gợi ý chu kỳ ngắn nhất nên dùng và giữ lịch sử các lần đổi. Đề xuất: **1–2 phút** trong lúc cao điểm, **5 phút** cho ngày thường.

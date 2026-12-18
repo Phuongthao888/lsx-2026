@@ -28,7 +28,28 @@
   // Chênh lệch: ▲ +N (xanh, cao hơn) / ▼ −N (đỏ, thấp hơn)
   const fmtDiff = (x) => !isNum(x) ? '–' : x > 0 ? `▲ +${fmtInt(x)}` : x < 0 ? `▼ −${fmtInt(-x)}` : '0';
   const diffCls = (v) => !isNum(v) ? '' : v > 0 ? 'pos' : v < 0 ? 'neg' : '';
-  const fmtInterval = (sec) => !isNum(sec) ? '–' : sec < 60 ? `${sec} giây` : sec % 60 === 0 ? `${sec / 60} phút` : `${Math.floor(sec / 60)} phút ${sec % 60} giây`;
+  const fmtInterval = (sec) => fmtDur(sec);
+  const nf2 = new Intl.NumberFormat('vi-VN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmt2 = (x) => isNum(x) ? nf2.format(x) : '–';
+  // Vote tăng: +N (xanh)
+  const fmtGain = (x) => !isNum(x) ? '–' : x > 0 ? `+${fmtInt(x)}` : fmtInt(x);
+  const gainCls = (v) => isNum(v) && v > 0 ? 'gain' : '';
+  // Thời lượng dễ đọc: 30 giây, 2 phút 30 giây, 1 giờ, 1 ngày
+  function fmtDur(sec) {
+    if (!isNum(sec)) return '–';
+    sec = Math.round(sec);
+    const parts = [[86400, 'ngày'], [3600, 'giờ'], [60, 'phút'], [1, 'giây']];
+    const out = [];
+    for (const [n, u] of parts) { if (sec >= n) { out.push(`${Math.floor(sec / n)} ${u}`); sec %= n; } if (out.length === 2) break; }
+    return out.join(' ') || '0 giây';
+  }
+  // Ô nhập số + ô chọn đơn vị
+  function setDur(valEl, unitEl, sec) {
+    const units = [...unitEl.options].map((o) => Number(o.value)).sort((a, b) => b - a);
+    const u = units.find((x) => sec >= x && sec % x === 0) || units[units.length - 1];
+    unitEl.value = String(u); valEl.value = sec ? sec / u : '';
+  }
+  const getDur = (valEl, unitEl) => Math.round((Number(valEl.value) || 0) * Number(unitEl.value));
   const fmtVnd = (x) => isNum(x) ? fmtInt(x) + ' ₫' : '–';
   function fmtRange(r) {
     if (!r) return 'chưa có giá gói';
@@ -128,6 +149,8 @@
     $('#calcMode').options[0].textContent = `Vào / giữ Top ${m.top_n}`;
     renderPackages();
     renderHeaderMeta();
+    syncWinInputs();
+    syncSeriesInputs();
     const wanted = new URLSearchParams(location.search).get('cat') || store('lsx-cat');
     return order.includes(wanted) ? wanted : order[0];
   }
@@ -153,11 +176,37 @@
 
   // ------------------------------------------------------------------ hạng mục
   const lookback = () => Math.max(1, Math.min(72, parseInt($('#lookback').value, 10) || 6));
+  // Cột "Tăng trong W": mặc định do admin đặt, người xem có thể đổi riêng (lưu trên trình duyệt)
+  function gainWin() {
+    const m = S.meta, own = Number(store('lsx-win'));
+    const v = own || m.gain_window_seconds;
+    return Math.max(m.win_min, Math.min(m.win_max, v));
+  }
+  function syncWinInputs() { setDur($('#winValue'), $('#winUnit'), gainWin()); $('#winReset').hidden = !store('lsx-win'); }
+  // Tab Theo giờ / ngày
+  const BUCKET_PRESETS = [30, 300, 900, 3600, 6 * 3600, 86400];
+  const bucketSec = () => Number(store('lsx-bucket')) || 3600;
+  const spanSec = () => Number(store('lsx-span')) || 0;
+  function syncSeriesInputs() {
+    setDur($('#bucketValue'), $('#bucketUnit'), bucketSec());
+    const sp = spanSec();
+    if (sp) setDur($('#spanValue'), $('#spanUnit'), sp); else { $('#spanValue').value = ''; $('#spanUnit').value = '3600'; }
+    $('#bucketPresets').innerHTML = BUCKET_PRESETS.map((x) => `<button type="button" class="chip ${x === bucketSec() ? 'on' : ''}" data-s="${x}">${fmtDur(x)}</button>`).join('');
+    $$('#bucketPresets .chip').forEach((b) => b.addEventListener('click', () => { store('lsx-bucket', b.dataset.s); syncSeriesInputs(); loadSeries(); }));
+  }
+  function fmtBucket(s, sec) {
+    const d = parseTs(s); if (!d) return '';
+    const day = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
+    if (sec >= 86400) return day;
+    if (sec >= 3600 && sec % 3600 === 0) return `${d.getHours()}h ${day}`;
+    if (sec >= 60) return `${pad(d.getHours())}:${pad(d.getMinutes())} ${day}`;
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
 
   async function loadCategory() {
     const cat = S.cat;
     const base = store(`lsx-base-${cat}`) || '';
-    const q = new URLSearchParams({ lookback: lookback(), base, packages: JSON.stringify(S.packages) });
+    const q = new URLSearchParams({ lookback: lookback(), base, win: gainWin(), packages: JSON.stringify(S.packages) });
     try {
       const d = await api(`/api/category/${cat}?${q}`);
       if (cat !== S.cat) return;
@@ -220,20 +269,19 @@
     $('#baseTopNote').innerHTML = (b.top_gap === null || d.preview) ? '' : (b.top_gap >= 0
       ? `${esc(name)} đang trong Top ${top}, hơn hạng ${top + 1} <b>${fmtInt(b.top_gap)}</b> vote.`
       : `${esc(name)} còn thiếu <b>${fmtInt(-b.top_gap)}</b> vote để vượt hạng ${top}.`);
-    const describe = (r) => r.is_base ? '— mốc —' : r.diff > 0 ? `Hơn ${esc(name)} ${fmtInt(r.diff)} vote`
-      : r.diff < 0 ? `Kém ${esc(name)} ${fmtInt(-r.diff)} vote` : `Bằng ${esc(name)}`;
+    const gw = d.gain_window, winTxt = fmtDur(gw.requested);
     renderTable($('#compareTable'), [
       { key: 'rank_api', label: 'Hạng', num: true, fmt: fmtInt },
       { key: 'name', label: 'Nghệ sĩ' },
       { key: 'votes', label: 'Tổng vote', num: true, fmt: fmtInt },
       { key: 'diff', label: `Chênh lệch với ${name}`, num: true, fmt: fmtDiff, cls: diffCls },
-      { key: 'diff', label: 'So với mốc', fmt: (v, r) => describe(r) },
+      { key: 'gain_w', label: `Tăng trong ${winTxt}`, num: true, fmt: fmtGain, cls: gainCls, title: `Số vote tăng trong ${winTxt} gần nhất` },
+      { key: 'rate_s', label: 'Tốc độ (vote/giây)', num: true, fmt: fmt2, title: `= vote tăng / số giây, trong ${winTxt} gần nhất` },
       { key: 'diff_change_1h', label: 'Thay đổi 1h', num: true, fmt: fmtDiff, cls: diffCls, title: '> 0: người đó vừa kéo khoảng cách về phía mình' },
-      { key: 'rate_h', label: `Tốc độ (vote/giờ, ${lookback()}h)`, num: true, fmt: fmt1 },
       { key: 'catch_up_h', label: 'Bắt kịp sau', num: true, fmt: (v) => isNum(v) ? `${fmt1(v)} giờ` : '' },
       { key: 'in_time', label: 'Kịp trước khi đóng cổng', fmt: (v) => v === 'kịp' ? '<span class="badge badge-warn">kịp</span>' : v ? `<span class="muted">${esc(v)}</span>` : '' },
     ], d.compare, { rowClass: (r) => r.is_base ? 'is-base' : '' });
-    $('#compareNote').textContent = `Chênh lệch > 0: người đó đang hơn ${name}; < 0: đang kém ${name}. `
+    $('#compareNote').textContent = `Chênh lệch > 0: người đó đang hơn ${name}; < 0: đang kém ${name}. ` + winNote(gw)
       + `Bắt kịp sau: nếu khoảng cách đang bị thu hẹp thì sau bao nhiêu giờ hai bên bằng nhau, theo tốc độ ${lookback()} giờ gần nhất `
       + `(còn ${fmt1(d.hours_left)} giờ đến khi đóng cổng).`;
 
@@ -251,6 +299,15 @@
         scales: { x: { ...yNum, title: { display: true, text: `Chênh lệch vote so với ${name}` } }, y: { grid: { display: false }, ticks: { autoSkip: false } } },
       },
     });
+  }
+
+  // Ghi chú khi khoảng đo thực tế khác khoảng đã chọn (dữ liệu chỉ có mỗi chu kỳ thu thập 1 lần)
+  function winNote(gw) {
+    if (!gw || !isNum(gw.actual) || S.data.preview) return '';
+    if (Math.abs(gw.actual - gw.requested) <= Math.max(5, gw.requested * 0.1)) return '';
+    return gw.actual > gw.requested
+      ? `Cột “Tăng trong ${fmtDur(gw.requested)}”: hệ thống lấy số mỗi ${fmtDur(S.meta.interval_seconds)} nên khoảng ngắn nhất đo được là ~${fmtDur(gw.actual)}; số đang hiển thị là vote tăng trong ~${fmtDur(gw.actual)}. `
+      : `Cột “Tăng trong ${fmtDur(gw.requested)}”: mới có ~${fmtDur(gw.actual)} dữ liệu nên đang tính trên khoảng đó. `;
   }
 
   function renderRanking() {
@@ -272,10 +329,11 @@
       { key: 'top_gap', label: `So với mốc Top ${top}`, num: true, fmt: fmtDiff, cls: diffCls },
       { key: 'gain_1h', label: 'Tăng 1h', num: true, fmt: fmtInt },
       { key: 'gain_24h', label: 'Tăng 24h', num: true, fmt: fmtInt },
-      { key: 'rate_h', label: `Tốc độ (vote/giờ, ${lookback()}h)`, num: true, fmt: fmt1 },
+      { key: 'gain_w', label: `Tăng trong ${fmtDur(d.gain_window.requested)}`, num: true, fmt: fmtGain, cls: gainCls },
+      { key: 'rate_s', label: 'Tốc độ (vote/giây)', num: true, fmt: fmt2 },
       { key: 'pos', label: '', fmt: (v) => v < top ? `<span class="badge">Top ${top}</span>` : '' },
     ], lb, { rowClass: (r, i, sorted) => [r.candidate_id === d.base.candidate_id ? 'is-base' : '', !sorted && i === top - 1 ? 'top-line' : ''].join(' ') });
-    $('#rankNote').textContent = `Đường nét đứt = mốc Top ${top}. Cột "So với mốc Top ${top}": số dương = đang hơn hạng ${top + 1} bao nhiêu vote; `
+    $('#rankNote').textContent = winNote(d.gain_window) + `Đường nét đứt = mốc Top ${top}. Cột "So với mốc Top ${top}": số dương = đang hơn hạng ${top + 1} bao nhiêu vote; `
       + `số âm = còn thiếu bao nhiêu vote để vượt hạng ${top} hiện tại (chưa tính đối thủ tăng thêm, xem Máy tính chi phí).`;
   }
 
@@ -311,7 +369,8 @@
   async function loadSeries() {
     if (!S.data || S.data.empty) return;
     const cat = S.cat;
-    const s = await api(`/api/category/${cat}/series?ids=${encodeURIComponent(pickedIds().join(','))}`);
+    const q = new URLSearchParams({ ids: pickedIds().join(','), bucket: bucketSec(), span: spanSec() });
+    const s = await api(`/api/category/${cat}/series?${q}`);
     if (cat !== S.cat) return;
     S.series = s;
     renderSeries();
@@ -320,21 +379,29 @@
   function renderSeries() {
     const s = S.series; if (!s) return;
     const okColor = series(0);
+    const alerts = [];
+    if (s.error) alerts.push(alertBox('info', esc(s.error)));
+    if (s.bucket_clamped) alerts.push(alertBox('info', `Hệ thống lấy số mỗi ${fmtDur(S.meta.interval_seconds)}, nên không gộp nhỏ hơn được: đang gộp mỗi <b>${fmtDur(s.bucket_seconds)}</b>.`));
+    $('#seriesAlert').innerHTML = alerts.join('');
+    if (s.error) return;
+    const bs = s.bucket_seconds, bt = fmtDur(bs), rows = s.buckets;
+    $('#bucketTitle').textContent = `Toàn hạng mục: vote tăng mỗi ${bt}` + (s.span_seconds ? ` · ${fmtDur(s.span_seconds)} gần nhất` : '');
+    $('#artistModeDelta').textContent = `Vote tăng mỗi ${bt}`;
     drawChart('hourlyChart', {
       type: 'bar',
       data: {
-        labels: s.hourly.map((r) => fmtHour(r.bucket)),
-        datasets: [{ data: s.hourly.map((r) => r.delta), borderRadius: 4,
-          backgroundColor: s.hourly.map((r) => r.status === 'đủ dữ liệu' ? okColor : fade(okColor)) }],
+        labels: rows.map((r) => fmtBucket(r.bucket, bs)),
+        datasets: [{ data: rows.map((r) => r.delta), borderRadius: rows.length > 200 ? 0 : 4,
+          backgroundColor: rows.map((r) => r.status === 'đủ dữ liệu' ? okColor : fade(okColor)) }],
       },
       options: {
-        plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => `${fmtInt(c.raw)} vote · ${s.hourly[c.dataIndex].status}` } } },
+        plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => `${fmtInt(c.raw)} vote · ${rows[c.dataIndex].status}` } } },
         scales: { y: yNum, x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 14 } } },
       },
     });
-    const none = s.hourly.filter((r) => r.status === 'không có dữ liệu').length;
-    $('#hourlyNote').innerHTML = 'Cột mờ = giờ chưa trọn hoặc có khoảng mất dữ liệu (vote của khoảng mất được dồn vào giờ có snapshot kế tiếp). '
-      + (none ? `<b>${none} giờ không có dữ liệu</b> (để trống, không tính là 0).` : '');
+    const none = rows.filter((r) => r.status === 'không có dữ liệu').length;
+    $('#hourlyNote').innerHTML = `Mỗi cột = vote tăng trong ${bt}. Cột mờ = khoảng chưa trọn hoặc có khoảng mất dữ liệu (vote của khoảng mất được dồn vào khoảng có snapshot kế tiếp). `
+      + (none ? `<b>${none} khoảng không có dữ liệu</b> (để trống, không tính là 0).` : '');
     drawChart('dailyChart', {
       type: 'bar',
       data: { labels: s.daily.map((r) => fmtDay(r.bucket)),
@@ -383,14 +450,15 @@
       return { label: name, data: labels.map((l) => (l in by ? by[l] : null)), borderColor: series(i), backgroundColor: series(i),
         borderWidth: 2, pointRadius: total ? 0 : 3, spanGaps: false, tension: 0 };
     });
+    const bs = s.bucket_seconds, bt = fmtDur(bs);
     drawChart('artistChart', {
       type: 'line',
-      data: { labels: labels.map(fmtHour), datasets },
+      data: { labels: labels.map((l) => fmtBucket(l, bs)), datasets },
       options: {
         interaction: { mode: 'index', intersect: false },
         plugins: { legend: { position: 'top', labels: { boxWidth: 10, boxHeight: 10 } },
           tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${fmtInt(c.raw)}` } } },
-        scales: { y: { ...yNum, title: { display: true, text: total ? 'Tổng vote (cuối mỗi giờ)' : 'Vote tăng trong giờ' } },
+        scales: { y: { ...yNum, title: { display: true, text: total ? `Tổng vote (cuối mỗi ${bt})` : `Vote tăng mỗi ${bt}` } },
           x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 12 } } },
       },
     });
@@ -520,6 +588,26 @@
       loadCategory();
     });
     $('#lookback').addEventListener('change', () => { store('lsx-lookback', lookback()); loadCategory(); });
+    const onWin = debounce(() => {
+      const v = getDur($('#winValue'), $('#winUnit'));
+      if (!v) return;
+      store('lsx-win', Math.max(S.meta.win_min, Math.min(S.meta.win_max, v)));
+      $('#winReset').hidden = false;
+      loadCategory();
+    }, 400);
+    $('#winValue').addEventListener('input', onWin);
+    $('#winUnit').addEventListener('change', onWin);
+    $('#winReset').addEventListener('click', () => { store('lsx-win', null); syncWinInputs(); loadCategory(); });
+    const onSeries = debounce(() => {
+      const b = getDur($('#bucketValue'), $('#bucketUnit'));
+      if (b) store('lsx-bucket', Math.max(10, b));
+      const sp = getDur($('#spanValue'), $('#spanUnit'));
+      store('lsx-span', sp > 0 ? sp : null);
+      $$('#bucketPresets .chip').forEach((x) => x.classList.toggle('on', Number(x.dataset.s) === bucketSec()));
+      loadSeries();
+    }, 400);
+    ['#bucketValue', '#spanValue'].forEach((x) => $(x).addEventListener('input', onSeries));
+    ['#bucketUnit', '#spanUnit'].forEach((x) => $(x).addEventListener('change', onSeries));
     ['#calcMe', '#calcMode', '#calcRival', '#calcOwn', '#calcMargin'].forEach((s) => $(s).addEventListener('change', runCalcSoon));
     $('#calcHours').addEventListener('input', () => { $('#calcHours').dataset.touched = '1'; runCalcSoon(); });
     $('#addPkg').addEventListener('click', () => { S.packages.push({ name: `Gói ${S.packages.length + 1}`, votes: 10, price: 10000 }); savePackages(); renderPackages(); });
@@ -561,7 +649,7 @@
     // Làm mới theo chu kỳ thu thập (15–60 giây), đọc lại sau mỗi lượt
     const tick = () => {
       const sec = (S.meta && S.meta.interval_seconds) || 60;
-      setTimeout(() => { refresh().catch(() => {}).finally(tick); }, Math.min(REFRESH_MS, Math.max(15_000, sec * 1000)));
+      setTimeout(() => { refresh().catch(() => {}).finally(tick); }, Math.min(REFRESH_MS, Math.max(10_000, sec * 1000)));
     };
     tick();
     setInterval(renderHeaderMeta, 30_000);

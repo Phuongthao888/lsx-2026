@@ -6,13 +6,19 @@
   const nf1 = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 1 });
   const fmtInt = (x) => (x === null || x === undefined || Number.isNaN(x)) ? '–' : nf.format(Math.round(x));
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const PRESETS = [30, 60, 120, 300, 600, 900];
+  const PRESETS = [10, 15, 30, 60, 120, 300, 600, 900];
   let P = null;
 
   function fmtInterval(sec) {
-    if (sec < 60) return `${sec} giây`;
-    if (sec % 60 === 0) return `${sec / 60} phút`;
-    return `${Math.floor(sec / 60)} phút ${sec % 60} giây`;
+    const parts = [[86400, 'ngày'], [3600, 'giờ'], [60, 'phút'], [1, 'giây']];
+    const out = [];
+    for (const [n, u] of parts) { if (sec >= n) { out.push(`${Math.floor(sec / n)} ${u}`); sec %= n; } if (out.length === 2) break; }
+    return out.join(' ') || '0 giây';
+  }
+  function setDur(valEl, unitEl, sec) {
+    const units = [...unitEl.options].map((o) => Number(o.value)).sort((a, b) => b - a);
+    const u = units.find((x) => sec >= x && sec % x === 0) || units[units.length - 1];
+    unitEl.value = String(u); valEl.value = sec / u;
   }
   const alertBox = (kind, html) => `<div class="alert alert-${kind}"><svg class="ic"><use href="#${kind === 'success' ? 'i-check' : kind === 'danger' ? 'i-alert' : 'i-info'}"/></svg><div>${html}</div></div>`;
   const LEVEL = {
@@ -32,8 +38,8 @@
     const runsLeft = P.remaining_hours * 3600 / T;
     const rows = [];
     if (T < P.min_seconds || T > P.max_seconds) {
-      rows.push({ label: 'Chu kỳ cho phép', value: fmtInterval(T), limit: `${P.min_seconds} giây – ${P.max_seconds / 60} phút`, level: 'block',
-        note: `Chu kỳ phải từ ${P.min_seconds} giây đến ${P.max_seconds / 60} phút.` });
+      rows.push({ label: 'Chu kỳ cho phép', value: fmtInterval(T), limit: `${fmtInterval(P.min_seconds)} – ${fmtInterval(P.max_seconds)}`, level: 'block',
+        note: `Chu kỳ phải từ ${fmtInterval(P.min_seconds)} đến ${fmtInterval(P.max_seconds)}.` });
     }
     // 1. Quota ghi Google Sheets
     if (P.sheets) {
@@ -112,6 +118,10 @@
     $('#histTable').innerHTML = '<thead><tr><th>Lúc đổi</th><th>Chu kỳ mới</th></tr></thead><tbody>'
       + (hist.length ? hist.map(([t, s]) => `<tr><td>${esc(t)}</td><td>${fmtInterval(s)}</td></tr>`).join('')
         : `<tr><td colspan="2" class="muted">Chưa đổi lần nào (đang dùng mặc định ${fmtInterval(P.default_seconds)}).</td></tr>`) + '</tbody>';
+    setDur($('#winValue'), $('#winUnit'), P.gain_window_seconds);
+    $('#winNote').innerHTML = `Hiện tại: <b>${fmtInterval(P.gain_window_seconds)}</b> (mặc định hệ thống ${fmtInterval(P.gain_window_default)}). `
+      + `Người xem vẫn tự đổi được trên dashboard (chỉ áp dụng cho trình duyệt của họ). `
+      + `Nếu khoảng này ngắn hơn chu kỳ lấy dữ liệu (${fmtInterval(P.interval_seconds)}), số hiển thị sẽ là vote tăng giữa 2 lần lấy số gần nhất.`;
     if (!P.collector_inprocess) {
       $('#alerts').innerHTML = alertBox('info', 'Collector không chạy trong tiến trình web này (RUN_COLLECTOR=0). Chu kỳ mới vẫn được lưu; collector chạy riêng sẽ nhận trong vòng 1 phút.');
     }
@@ -128,6 +138,23 @@
     P = await r.json();
     renderStatic();
     setInputs(P.interval_seconds);
+  }
+
+  async function saveWin() {
+    const W = Math.round((Number($('#winValue').value) || 0) * Number($('#winUnit').value));
+    if (W < P.win_min || W > P.win_max) {
+      $('#alerts').innerHTML = alertBox('danger', `Khoảng "Tăng trong" phải từ ${fmtInterval(P.win_min)} đến ${fmtInterval(P.win_max)}.`);
+      return;
+    }
+    try {
+      const r = await fetch('/admin/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gain_window_seconds: W }) });
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error || r.status);
+      P = body; renderStatic(); render();
+      $('#alerts').innerHTML = alertBox('success', `Đã lưu. Cột "Tăng trong" mặc định là <b>${fmtInterval(P.gain_window_seconds)}</b>.`);
+    } catch (e) {
+      $('#alerts').innerHTML = alertBox('danger', `Không lưu được: ${esc(e.message)}`);
+    }
   }
 
   async function save() {
@@ -150,6 +177,7 @@
     $('#value').addEventListener('input', render);
     $('#unit').addEventListener('change', render);
     $('#saveBtn').addEventListener('click', save);
+    $('#winSave').addEventListener('click', saveWin);
     $('#themeToggle').addEventListener('click', () => {
       const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
       document.documentElement.dataset.theme = next;

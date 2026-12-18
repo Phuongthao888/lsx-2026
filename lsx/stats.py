@@ -85,8 +85,15 @@ def gap_list(df, schedule):
     return pd.DataFrame(rows, columns=["category", "từ", "đến", "số phút"])
 
 
+def freq_seconds(freq):
+    """'h' / 'D' / số giây -> số giây."""
+    if isinstance(freq, (int, float, np.integer)):
+        return float(freq)
+    return pd.tseries.frequencies.to_offset(freq).nanos / 1e9
+
+
 def bucketed(iv, freq, by_candidate=True):
-    """Gộp vote tăng theo giờ ('h') hoặc ngày ('D').
+    """Gộp vote tăng theo khoảng `freq`: 'h' (giờ), 'D' (ngày) hoặc số giây bất kỳ (vd 30, 900).
 
     Mỗi khoảng được tính vào giờ/ngày của snapshot kết thúc khoảng đó.
     "Đủ dữ liệu" = không có khoảng mất dữ liệu và các khoảng phủ >= 90% thời lượng giờ/ngày
@@ -97,7 +104,9 @@ def bucketed(iv, freq, by_candidate=True):
         else ["category", "bucket", "delta", "status"]
     if iv.empty:
         return pd.DataFrame(columns=cols)
-    length = 60 if freq == "h" else 1440
+    length = freq_seconds(freq) / 60  # phút
+    if not isinstance(freq, str):
+        freq = f"{int(freq)}s"
     iv = iv.assign(bucket=iv["ts"].dt.floor(freq))
     if by_candidate:
         keys = ["category", "candidate_id", "bucket"]
@@ -128,12 +137,15 @@ def bucketed(iv, freq, by_candidate=True):
     return out[cols]
 
 
-def window_gain(df, hours):
-    """Vote tăng trong `hours` giờ gần nhất của mỗi nghệ sĩ + tốc độ (vote/giờ).
+def window_gain(df, hours=None, seconds=None):
+    """Vote tăng trong `hours` giờ (hoặc `seconds` giây) gần nhất của mỗi nghệ sĩ + tốc độ.
 
-    Nếu dữ liệu chưa đủ `hours` giờ thì dùng snapshot sớm nhất; `window_h` cho biết khoảng thực tế.
+    Mốc so sánh = snapshot gần nhất ở thời điểm (mới nhất - khoảng) trở về trước, nên khi khoảng ngắn hơn
+    chu kỳ thu thập thì khoảng thực tế = khoảng cách giữa 2 snapshot cuối.
+    Nếu dữ liệu chưa đủ dài thì dùng snapshot sớm nhất. `window_s` / `window_h` = khoảng thực tế.
     """
-    cols = ["category", "candidate_id", "votes_last", "ts_last", "gain", "window_h", "rate_h"]
+    span = pd.Timedelta(seconds=seconds) if seconds is not None else pd.Timedelta(hours=hours)
+    cols = ["category", "candidate_id", "votes_last", "ts_last", "gain", "window_s", "window_h", "rate_s", "rate_h"]
     if df.empty:
         return pd.DataFrame(columns=cols)
     s = df.sort_values("ts")
@@ -141,7 +153,7 @@ def window_gain(df, hours):
         .rename(columns={"ts": "ts_last", "votes": "votes_last"})
     first = s.groupby(["category", "candidate_id"]).head(1)[["category", "candidate_id", "ts", "votes"]] \
         .rename(columns={"ts": "ts_first", "votes": "votes_first"})
-    q = last.assign(target=last["ts_last"] - pd.Timedelta(hours=hours)).sort_values("target")
+    q = last.assign(target=last["ts_last"] - span).sort_values("target")
     ref = s[["category", "candidate_id", "ts", "votes"]].rename(columns={"ts": "ts_ref", "votes": "votes_ref"})
     m = pd.merge_asof(q, ref.sort_values("ts_ref"), left_on="target", right_on="ts_ref",
                       by=["category", "candidate_id"], direction="backward")
@@ -149,13 +161,19 @@ def window_gain(df, hours):
     m["ts_ref"] = m["ts_ref"].fillna(m["ts_first"])
     m["votes_ref"] = m["votes_ref"].fillna(m["votes_first"])
     m["gain"] = m["votes_last"] - m["votes_ref"]
-    m["window_h"] = (m["ts_last"] - m["ts_ref"]).dt.total_seconds() / 3600
-    m["rate_h"] = np.where(m["window_h"] > 0, m["gain"] / m["window_h"].where(m["window_h"] > 0, 1), 0.0)
+    m["window_s"] = (m["ts_last"] - m["ts_ref"]).dt.total_seconds()
+    m["window_h"] = m["window_s"] / 3600
+    pos = m["window_s"] > 0
+    m["rate_s"] = np.where(pos, m["gain"] / m["window_s"].where(pos, 1), np.nan)
+    m["rate_h"] = np.where(pos, m["rate_s"] * 3600, 0.0)
     return m[cols]
 
 
-def leaderboard(df, category, top_n=10, lookback_h=6):
-    """Bảng xếp hạng hiện tại + khoảng cách giữa các hạng và tới mốc Top N."""
+def leaderboard(df, category, top_n=10, lookback_h=6, win_s=300):
+    """Bảng xếp hạng hiện tại + khoảng cách giữa các hạng và tới mốc Top N.
+
+    `win_s`: cột "tăng W" = vote tăng trong `win_s` giây gần nhất, kèm tốc độ vote/giây (`rate_s`).
+    """
     d = df[df["category"] == category]
     if d.empty:
         return pd.DataFrame()
@@ -176,6 +194,9 @@ def leaderboard(df, category, top_n=10, lookback_h=6):
         last = last.merge(w, on="candidate_id", how="left")
     r = window_gain(d, lookback_h)[["candidate_id", "rate_h"]]
     last = last.merge(r, on="candidate_id", how="left")
+    w = window_gain(d, seconds=win_s)[["candidate_id", "gain", "window_s", "rate_s"]].rename(
+        columns={"gain": "tăng W", "window_s": "_win_s"})
+    last = last.merge(w, on="candidate_id", how="left")
     last["Top"] = np.where(last.index < top_n, f"Top {top_n}", "")
     return last
 
@@ -189,7 +210,7 @@ def compare_to_base(lb, base_id, hours_left=None):
     (theo tốc độ hiện tại); trống nếu khoảng cách đang giãn ra.
     """
     b = lb[lb["candidate_id"] == base_id].iloc[0]
-    out = lb[["candidate_id", "hạng", "name", "votes", "tăng 1h", "tăng 24h", "rate_h"]].copy()
+    out = lb[["candidate_id", "hạng", "name", "votes", "tăng 1h", "tăng 24h", "rate_h", "tăng W", "_win_s", "rate_s"]].copy()
     out["chênh lệch"] = (out["votes"] - b["votes"]).astype("int64")
     out["thay đổi 1h"] = out["tăng 1h"] - b["tăng 1h"]
     rate_diff = out["rate_h"].fillna(0) - (0 if pd.isna(b["rate_h"]) else b["rate_h"])
