@@ -50,7 +50,8 @@ class DataService:
     def __init__(self, cfg):
         self.cfg = cfg
         self.default_interval = default_interval_seconds(cfg)
-        self.default_gain_window = int(cfg.get("gain_window_seconds", 300))
+        self.default_gain_window = int(cfg.get("gain_window_seconds", 60))
+        self.default_api_safe = int(cfg.get("api_safe_interval_seconds", 60))
         self.inprocess = False  # collector chạy trong tiến trình web?
         self.top_n = int(cfg.get("top_n", 10))
         self._lock = threading.RLock()
@@ -209,8 +210,21 @@ class DataService:
         except ValueError:
             return self.default_gain_window
 
-    def set_interval(self, seconds=None, gain_window=None):
+    def api_safe_seconds(self):
+        """Ngưỡng chu kỳ (giây) được coi là an toàn khi gọi 1VOTE; chỉ dùng để cảnh báo ở /admin."""
+        v = self.meta.get("api_safe_interval_seconds")
+        try:
+            return int(float(v)) if v else self.default_api_safe
+        except ValueError:
+            return self.default_api_safe
+
+    def set_interval(self, seconds=None, gain_window=None, api_safe=None):
         upd = {}
+        if api_safe is not None:
+            api_safe = int(api_safe)
+            if not MIN_INTERVAL_SECONDS <= api_safe <= MAX_INTERVAL_SECONDS:
+                raise ValueError(f"Ngưỡng an toàn phải từ {MIN_INTERVAL_SECONDS} đến {MAX_INTERVAL_SECONDS} giây")
+            upd["api_safe_interval_seconds"] = str(api_safe)
         if seconds is not None and int(seconds) != self.interval_seconds():
             seconds = int(seconds)
             if not MIN_INTERVAL_SECONDS <= seconds <= MAX_INTERVAL_SECONDS:
@@ -490,6 +504,8 @@ class DataService:
             "default_seconds": self.default_interval,
             "gain_window_seconds": self.gain_window_seconds(),
             "gain_window_default": self.default_gain_window,
+            "api_safe_seconds": self.api_safe_seconds(),
+            "api_safe_default": self.default_api_safe,
             "win_min": WIN_MIN_SECONDS, "win_max": WIN_MAX_SECONDS,
             "history": [[t.strftime(TS_FMT), sec] for t, sec in self.interval_history()],
             "min_seconds": MIN_INTERVAL_SECONDS, "max_seconds": MAX_INTERVAL_SECONDS,

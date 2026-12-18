@@ -29,6 +29,12 @@
     na: '<span class="muted">Không áp dụng</span>',
   };
 
+  // Ngưỡng an toàn đang nhập (xem trước ngay khi gõ), mặc định = giá trị đã lưu
+  function safeSeconds() {
+    const v = Math.round((Number($('#safeValue').value) || 0) * Number($('#safeUnit').value));
+    return v >= P.min_seconds ? v : P.api_safe_seconds;
+  }
+
   function seconds() {
     return Math.round((Number($('#value').value) || 0) * Number($('#unit').value));
   }
@@ -62,10 +68,12 @@
         level: r > T * 0.8 ? 'danger' : r > T * 0.5 ? 'warn' : 'ok',
         note: 'Nếu 1 lượt chạy gần bằng chu kỳ thì lượt sau sẽ bị trễ / dồn.' });
     }
-    // 4. Request tới trang bình chọn
+    // 4. Request tới trang bình chọn (ngưỡng an toàn do admin đặt)
+    const S = safeSeconds();
     const perHour = P.api_requests_per_run * 3600 / T;
-    rows.push({ label: 'Request tới 1VOTE / giờ', value: fmtInt(perHour), limit: 'càng ít càng tốt',
-      level: T < 60 ? 'danger' : T < 180 ? 'warn' : 'ok',
+    rows.push({ label: 'Request tới 1VOTE / giờ', value: fmtInt(perHour),
+      limit: `≤ ${fmtInt(P.api_requests_per_run * 3600 / S)} (chu kỳ ≥ ${fmtInterval(S)})`,
+      level: T >= S ? 'ok' : T >= S / 2 ? 'warn' : 'danger',
       note: 'Gọi dày làm tăng nguy cơ bị 1VOTE chặn IP; điều khoản của họ cấm thu thập tự động.' });
     // 5. RAM trên Render Free (512 MB)
     const mem = P.rows_in_memory + P.candidates * runsLeft;
@@ -76,7 +84,7 @@
   }
 
   function recommended() {
-    const cand = [P.min_seconds, 60];
+    const cand = [P.min_seconds, safeSeconds()];
     if (P.sheets) {
       cand.push(Math.ceil(P.writes_per_run * 60 / (P.write_quota_per_min * 0.5)));
       const room = P.cell_limit * 0.6 - P.cells_now;
@@ -119,6 +127,10 @@
       + (hist.length ? hist.map(([t, s]) => `<tr><td>${esc(t)}</td><td>${fmtInterval(s)}</td></tr>`).join('')
         : `<tr><td colspan="2" class="muted">Chưa đổi lần nào (đang dùng mặc định ${fmtInterval(P.default_seconds)}).</td></tr>`) + '</tbody>';
     setDur($('#winValue'), $('#winUnit'), P.gain_window_seconds);
+    setDur($('#safeValue'), $('#safeUnit'), P.api_safe_seconds);
+    $('#safeNote').innerHTML = `Đang lưu: <b>${fmtInterval(P.api_safe_seconds)}</b> (mặc định ${fmtInterval(P.api_safe_default)}). `
+      + 'Chu kỳ ≥ ngưỡng: <b>An toàn</b>; nhỏ hơn ngưỡng: <b>Cảnh báo</b>; nhỏ hơn một nửa ngưỡng: <b>Rủi ro cao</b>. '
+      + 'Ngưỡng chỉ dùng để cảnh báo, không chặn việc lưu chu kỳ.';
     $('#winNote').innerHTML = `Hiện tại: <b>${fmtInterval(P.gain_window_seconds)}</b> (mặc định hệ thống ${fmtInterval(P.gain_window_default)}). `
       + `Người xem vẫn tự đổi được trên dashboard (chỉ áp dụng cho trình duyệt của họ). `
       + `Nếu khoảng này ngắn hơn chu kỳ lấy dữ liệu (${fmtInterval(P.interval_seconds)}), số hiển thị sẽ là vote tăng giữa 2 lần lấy số gần nhất.`;
@@ -185,6 +197,20 @@
     $('#unit').addEventListener('change', render);
     $('#saveBtn').addEventListener('click', save);
     $('#winSave').addEventListener('click', saveWin);
+    $('#safeValue').addEventListener('input', render);
+    $('#safeUnit').addEventListener('change', render);
+    $('#safeSave').addEventListener('click', async () => {
+      const v = Math.round((Number($('#safeValue').value) || 0) * Number($('#safeUnit').value));
+      try {
+        const r = await fetch('/admin/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ api_safe_seconds: v }) });
+        const body = await r.json();
+        if (!r.ok) throw new Error(body.error || r.status);
+        P = body; renderStatic(); render();
+        $('#alerts').innerHTML = alertBox('success', `Đã lưu ngưỡng an toàn gọi 1VOTE: <b>${fmtInterval(P.api_safe_seconds)}</b>.`);
+      } catch (e) {
+        $('#alerts').innerHTML = alertBox('danger', `Không lưu được: ${esc(e.message)}`);
+      }
+    });
     $('#reportBtn').addEventListener('click', async () => {
       const btn = $('#reportBtn'); btn.disabled = true; btn.textContent = 'Đang cập nhật…';
       try {

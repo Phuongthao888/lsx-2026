@@ -154,7 +154,7 @@ Mặc định hệ thống lấy số vote **mỗi 60 giây** (`poll_interval_se
 - Khi bạn gõ số, trang tính luôn tác động lên giới hạn Google Sheets và cảnh báo nếu chu kỳ quá ngắn:
   - **Lượt ghi**: Google cho khoảng **60 lượt ghi mỗi phút** cho mỗi service account. Mỗi lượt thu thập ghi 6 request (2 hạng mục × 3), nên 30 giây là 12 lượt/phút và 10 giây là 36 lượt/phút, vẫn dưới giới hạn.
   - **Số ô**: mỗi file tối đa **10 triệu ô**. Mỗi lượt thêm khoảng 220 ô. Chạy 30 giây suốt 8 ngày sẽ thêm khoảng 5 triệu ô. Chạy 10 giây thì sẽ **vượt** giới hạn nếu còn nhiều ngày, nên trang sẽ chặn không cho lưu. Gần lúc đóng cổng thì mới dùng được 10 giây.
-  - **Chặn IP**: gọi 1VOTE dày hơn 1 phút làm tăng nguy cơ bị chặn.
+  - **Chặn IP**: gọi 1VOTE quá dày làm tăng nguy cơ bị chặn. Ngưỡng an toàn chỉnh được ở `/admin`, mặc định **60 giây**: chu kỳ từ ngưỡng trở lên là "An toàn", ngắn hơn ngưỡng là "Cảnh báo", ngắn hơn một nửa ngưỡng là "Rủi ro cao". Ngưỡng chỉ để cảnh báo, không chặn việc lưu chu kỳ.
   - **RAM**: gói Free trên Render chỉ có 512 MB.
 - Trang cũng gợi ý chu kỳ ngắn nhất nên dùng và giữ lịch sử các lần đổi. Đề xuất: **1–2 phút** trong lúc cao điểm, **5 phút** cho ngày thường.
 - Người xem dashboard **không** tốn lượt đọc sheet, vì dữ liệu được giữ trong RAM. Dashboard tự làm mới theo chu kỳ, nhanh nhất 15 giây một lần.

@@ -192,6 +192,7 @@ def admin_settings():
 class SettingsIn(BaseModel):
     seconds: int | None = None              # chu kỳ lấy dữ liệu
     gain_window_seconds: int | None = None  # mặc định cột "Tăng trong W"
+    api_safe_seconds: int | None = None     # ngưỡng an toàn khi gọi 1VOTE (chỉ để cảnh báo)
 
 
 @app.post("/admin/api/report")
@@ -209,7 +210,7 @@ def admin_report():
 def admin_save(body: SettingsIn):
     svc.ensure_fresh()
     try:
-        svc.set_interval(body.seconds, body.gain_window_seconds)
+        svc.set_interval(body.seconds, body.gain_window_seconds, body.api_safe_seconds)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     except Exception as e:

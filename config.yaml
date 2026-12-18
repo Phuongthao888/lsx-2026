@@ -17,6 +17,9 @@ poll_interval_seconds: 60
 # Cột "Tăng trong W giây" trên dashboard: giá trị mặc định (đổi được ở /admin; người xem cũng chỉnh riêng được)
 gain_window_seconds: 60
 
+# Ngưỡng an toàn khi gọi 1VOTE (giây/lượt): chu kỳ >= ngưỡng là "An toàn" trong /admin (đổi được ở /admin)
+api_safe_interval_seconds: 60
+
 # true = chỉ thu thập trong thời gian mở cổng (lấy từ API),
 # bắt đầu sớm hơn 10 phút để có mốc 0 và dừng sau khi đóng cổng `grace_minutes_after_end` phút
 only_during_event: true

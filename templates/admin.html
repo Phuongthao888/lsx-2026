@@ -70,6 +70,16 @@
 
     <div class="card">
       <div class="card-head"><h2>Ước tính với chu kỳ đang chọn</h2><span class="muted" id="estFor"></span></div>
+      <div class="card-body" style="border-bottom:1px solid var(--border)">
+        <div class="controls" style="align-items:flex-end">
+          <label class="field"><span>Ngưỡng an toàn gọi 1VOTE (mỗi lượt cách nhau ít nhất)</span>
+            <input class="input" id="safeValue" type="number" min="1" step="1" style="width:140px"></label>
+          <label class="field"><span>Đơn vị</span>
+            <select class="select" id="safeUnit" style="min-width:120px"><option value="1">giây</option><option value="60">phút</option></select></label>
+          <button class="btn btn-outline" id="safeSave" type="button">Lưu ngưỡng</button>
+        </div>
+        <p class="note" id="safeNote" style="margin-bottom:0"></p>
+      </div>
       <div class="table-wrap"><table class="data" id="estTable"></table></div>
     </div>
     <p class="note">
