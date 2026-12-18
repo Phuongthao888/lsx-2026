@@ -17,8 +17,9 @@ import pandas as pd
 from . import money, stats
 from .api import VoteApi
 from .collector import MAX_INTERVAL_SECONDS, MIN_INTERVAL_SECONDS, Collector
-from .config import TS_FMT, now_vn
-from .storage import make_store
+from .config import TS_FMT, default_interval_seconds, now_vn
+from .report import SheetReport
+from .storage import load_credentials, make_store
 
 log = logging.getLogger("lsx.service")
 RELOAD_SECONDS = 60
@@ -48,7 +49,7 @@ def records(df):
 class DataService:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.default_interval = int(cfg.get("poll_interval_minutes", 5)) * 60
+        self.default_interval = default_interval_seconds(cfg)
         self.default_gain_window = int(cfg.get("gain_window_seconds", 300))
         self.inprocess = False  # collector chạy trong tiến trình web?
         self.top_n = int(cfg.get("top_n", 10))
@@ -66,6 +67,13 @@ class DataService:
         self.collector_error = None
         self._api = None
         self._roster = {}  # cat -> (time.time(), ts, rows): danh sách lấy trực tiếp khi chưa có snapshot
+        self.report = None
+        st = cfg["storage"]
+        if st["backend"] == "gsheets" and (cfg.get("report") or {}).get("enabled", True) and st.get("gsheet_id"):
+            try:
+                self.report = SheetReport(cfg, st["gsheet_id"], load_credentials(st["credentials_file"]))
+            except Exception as e:
+                log.warning("Không bật được tab báo cáo: %s", e)
 
     # ------------------------------------------------------------------ kho dữ liệu
     def store(self):
@@ -104,6 +112,9 @@ class DataService:
                 self._cache.clear()
                 self.store_error = None
                 log.info("Nạp dữ liệu: %d dòng trong %.1fs", len(self.df), time.time() - t)
+                self._seed_interval()
+                if self.inprocess:
+                    self.write_report()
             except Exception as e:
                 self.store_error = str(e)
                 log.error("Không nạp được dữ liệu: %s", e)
@@ -128,8 +139,48 @@ class DataService:
                 self.runs = pd.concat([self.runs, add], ignore_index=True) if len(self.runs) else add
             self.version += 1
             self._cache.clear()
+        if saved:
+            self.write_report()
+
+    def write_report(self, wait=False):
+        """Ghi các tab báo cáo (chạy nền, không làm chậm collector)."""
+        if self.report is None or self.df.empty:
+            return
+        args = (self.df, self.top_n, self.cfg["pricing"]["packages"], self.gain_window_seconds())
+        if wait:
+            self.report.write(*args)
+        else:
+            self.report.write_async(*args)
 
     # ------------------------------------------------------------------ chu kỳ thu thập
+    def _seed_interval(self):
+        """Lần đầu chạy với chu kỳ mặc định mới: ghi mốc vào lịch sử để dữ liệu từ giờ được so với chu kỳ mới
+        (dữ liệu cũ hơn mốc này được so với chu kỳ suy ra từ chính dữ liệu, xem `schedule`)."""
+        if self.meta.get("interval_history") or self.meta.get("poll_interval_seconds") or not self.inprocess:
+            return
+        upd = {"poll_interval_seconds": str(self.default_interval),
+               "interval_history": json.dumps([[now_vn().strftime(TS_FMT), self.default_interval]])}
+        try:
+            self.store().set_meta(upd)
+            self.meta.update(upd)
+        except Exception as e:
+            log.warning("Không ghi được chu kỳ mặc định vào meta: %s", e)
+
+    def _inferred_base_interval(self, before):
+        """Chu kỳ thực tế (giây) của dữ liệu trước thời điểm `before`, suy ra từ khoảng cách giữa các snapshot."""
+        d = self.df if before is None else self.df[self.df["ts"] < before]
+        if d.empty:
+            return None
+        meds = []
+        for _, g in d.groupby("category"):
+            ts = pd.Series(sorted(g["ts"].unique()))
+            diffs = ts.diff().dt.total_seconds().dropna()
+            if len(diffs):
+                meds.append(float(diffs.median()))
+        if not meds:
+            return None
+        return max(10, int(round(sorted(meds)[len(meds) // 2] / 10.0) * 10))
+
     def interval_seconds(self):
         v = self.meta.get("poll_interval_seconds")
         try:
@@ -144,7 +195,11 @@ class DataService:
             return []
 
     def schedule(self):
-        return stats.Schedule(self.default_interval, self.interval_history())
+        def build():
+            hist = self.interval_history()
+            base = self._inferred_base_interval(hist[0][0] if hist else None) or self.default_interval
+            return stats.Schedule(base, hist)
+        return self._cached("schedule", build)
 
     def gain_window_seconds(self):
         """Khoảng mặc định của cột "Tăng trong W" (admin đặt; người xem có thể đổi riêng trên trình duyệt)."""
@@ -449,6 +504,9 @@ class DataService:
             "run_seconds_median": durs[len(durs) // 2] if durs else None,
             "run_seconds_max": durs[-1] if durs else None,
             "collector_inprocess": self.inprocess,
+            "report": None if self.report is None else {
+                "sheets": list(self.report.titles.values()), "last_written": self.report.last_written,
+                "error": self.report.last_error},
             "event_start": start.strftime(TS_FMT), "event_end": end.strftime(TS_FMT),
         }
 

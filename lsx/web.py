@@ -194,6 +194,17 @@ class SettingsIn(BaseModel):
     gain_window_seconds: int | None = None  # mặc định cột "Tăng trong W"
 
 
+@app.post("/admin/api/report")
+def admin_report():
+    """Ghi lại các tab báo cáo ngay (đồng bộ, để admin thấy lỗi nếu có)."""
+    svc.ensure_fresh()
+    if svc.report is None:
+        return JSONResponse({"error": "Tab báo cáo chỉ dùng được khi lưu bằng Google Sheets"}, status_code=400)
+    svc.report.signature.clear()
+    svc.write_report(wait=True)
+    return svc.admin_payload()
+
+
 @app.post("/admin/api/settings")
 def admin_save(body: SettingsIn):
     svc.ensure_fresh()

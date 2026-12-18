@@ -122,6 +122,13 @@
     $('#winNote').innerHTML = `Hiện tại: <b>${fmtInterval(P.gain_window_seconds)}</b> (mặc định hệ thống ${fmtInterval(P.gain_window_default)}). `
       + `Người xem vẫn tự đổi được trên dashboard (chỉ áp dụng cho trình duyệt của họ). `
       + `Nếu khoảng này ngắn hơn chu kỳ lấy dữ liệu (${fmtInterval(P.interval_seconds)}), số hiển thị sẽ là vote tăng giữa 2 lần lấy số gần nhất.`;
+    $('#reportCard').hidden = !P.report;
+    if (P.report) {
+      $('#reportNote').innerHTML = `Các tab <b>${P.report.sheets.map(esc).join('</b>, <b>')}</b> dùng tên nghệ sĩ, tự cập nhật sau mỗi lượt lấy số `
+        + `(1 lượt ghi). Chỉ để người làm data xem: hệ thống không đọc lại các tab này. `
+        + `Lần ghi gần nhất: <b>${P.report.last_written ? esc(P.report.last_written) : 'chưa có'}</b>.`
+        + (P.report.error ? `<br><span style="color:var(--danger)">Lỗi lần trước: ${esc(P.report.error)}</span>` : '');
+    }
     if (!P.collector_inprocess) {
       $('#alerts').innerHTML = alertBox('info', 'Collector không chạy trong tiến trình web này (RUN_COLLECTOR=0). Chu kỳ mới vẫn được lưu; collector chạy riêng sẽ nhận trong vòng 1 phút.');
     }
@@ -178,6 +185,19 @@
     $('#unit').addEventListener('change', render);
     $('#saveBtn').addEventListener('click', save);
     $('#winSave').addEventListener('click', saveWin);
+    $('#reportBtn').addEventListener('click', async () => {
+      const btn = $('#reportBtn'); btn.disabled = true; btn.textContent = 'Đang cập nhật…';
+      try {
+        const r = await fetch('/admin/api/report', { method: 'POST' });
+        const body = await r.json();
+        if (!r.ok) throw new Error(body.error || r.status);
+        P = body; renderStatic(); render();
+        $('#alerts').innerHTML = P.report.error ? alertBox('danger', `Không ghi được: ${esc(P.report.error)}`)
+          : alertBox('success', 'Đã cập nhật các tab báo cáo.');
+      } catch (e) {
+        $('#alerts').innerHTML = alertBox('danger', `Không cập nhật được: ${esc(e.message)}`);
+      } finally { btn.disabled = false; btn.textContent = 'Cập nhật báo cáo ngay'; }
+    });
     $('#themeToggle').addEventListener('click', () => {
       const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
       document.documentElement.dataset.theme = next;

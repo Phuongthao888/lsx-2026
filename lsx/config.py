@@ -52,6 +52,13 @@ def resolve(path):
     return p if p.is_absolute() else ROOT / p
 
 
+def default_interval_seconds(cfg):
+    """Chu kỳ lấy số mặc định (giây): `poll_interval_seconds`, hoặc `poll_interval_minutes` (cách cũ)."""
+    if cfg.get("poll_interval_seconds"):
+        return int(cfg["poll_interval_seconds"])
+    return int(cfg.get("poll_interval_minutes", 1)) * 60
+
+
 def now_vn():
     """Giờ Việt Nam hiện tại, dạng naive datetime (không kèm tzinfo)."""
     return datetime.now(VN_TZ).replace(tzinfo=None, microsecond=0)

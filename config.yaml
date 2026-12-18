@@ -11,10 +11,11 @@ categories:
   EVENT_WigVk: "Nam ca sĩ/rapper được yêu thích nhất"
   EVENT_jufqd: "Nữ ca sĩ/rapper được yêu thích nhất"
 
-poll_interval_minutes: 5
+# Chu kỳ lấy số mặc định (giây). Admin đổi được lúc đang chạy ở /admin.
+poll_interval_seconds: 60
 
 # Cột "Tăng trong W giây" trên dashboard: giá trị mặc định (đổi được ở /admin; người xem cũng chỉnh riêng được)
-gain_window_seconds: 300
+gain_window_seconds: 60
 
 # true = chỉ thu thập trong thời gian mở cổng (lấy từ API),
 # bắt đầu sớm hơn 10 phút để có mốc 0 và dừng sau khi đóng cổng `grace_minutes_after_end` phút
@@ -49,11 +50,16 @@ footer:
 
 pricing:
   currency: VND
-  # Các gói vote: tự điền sau khi đăng nhập trang bình chọn và xem bảng giá.
-  # Ví dụ:
-  #   - {name: "Gói 10 vote", votes: 10, price: 10000}
-  #   - {name: "Gói 100 vote", votes: 100, price: 90000}
-  packages: []
+  # Các gói vote (xem sau khi đăng nhập trang bình chọn). Gói 10 vote giới hạn 5 lượt mua/tài khoản.
+  packages:
+    - {name: "Gói 10 vote", votes: 10, price: 3000}
+
+# Tab báo cáo cho người làm data trên Google Sheets (chỉ ghi, app không đọc lại các tab này)
+report:
+  enabled: true
+  sheets:
+    EVENT_jufqd: "Báo cáo Nữ"
+    EVENT_WigVk: "Báo cáo Nam"
 
 calculator:
   # Tốc độ tăng của mỗi nghệ sĩ được tính trên N giờ gần nhất

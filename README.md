@@ -146,7 +146,7 @@ Gói Free có 750 giờ mỗi tháng, đủ cho 1 service chạy 24/7. Khi Rende
 
 ## Trang quản trị `/admin` (đổi chu kỳ cập nhật)
 
-Mặc định hệ thống lấy số vote **mỗi 5 phút** (`poll_interval_minutes` trong `config.yaml`). Muốn đổi thì vào `https://<địa-chỉ>/admin`, đăng nhập bằng `ADMIN_PASSWORD` (tên đăng nhập gõ gì cũng được), chọn số giây hoặc số phút rồi bấm **Lưu**.
+Mặc định hệ thống lấy số vote **mỗi 60 giây** (`poll_interval_seconds` trong `config.yaml`), cột "Tăng trong" mặc định cũng là 60 giây (`gain_window_seconds`). Nếu trước đó bạn đã lưu chu kỳ khác ở `/admin` thì giá trị đã lưu được giữ nguyên. Dữ liệu cũ lấy theo chu kỳ khác không bị báo nhầm là mất dữ liệu, vì hệ thống tự nhận ra chu kỳ cũ từ chính dữ liệu. Muốn đổi thì vào `https://<địa-chỉ>/admin`, đăng nhập bằng `ADMIN_PASSWORD` (tên đăng nhập gõ gì cũng được), chọn số giây hoặc số phút rồi bấm **Lưu**.
 
 - Chu kỳ mới có hiệu lực **ngay**, không cần khởi động lại. Chu kỳ được lưu vào sheet, nên deploy lại cũng không mất.
 - Chu kỳ cho phép từ **10 giây đến 60 phút**.
@@ -158,6 +158,18 @@ Mặc định hệ thống lấy số vote **mỗi 5 phút** (`poll_interval_min
   - **RAM**: gói Free trên Render chỉ có 512 MB.
 - Trang cũng gợi ý chu kỳ ngắn nhất nên dùng và giữ lịch sử các lần đổi. Đề xuất: **1–2 phút** trong lúc cao điểm, **5 phút** cho ngày thường.
 - Người xem dashboard **không** tốn lượt đọc sheet, vì dữ liệu được giữ trong RAM. Dashboard tự làm mới theo chu kỳ, nhanh nhất 15 giây một lần.
+
+## Tab báo cáo trên Google Sheets (cho người làm data)
+
+Khi lưu bằng Google Sheets, hệ thống tự tạo thêm 2 tab **Báo cáo Nữ** và **Báo cáo Nam** (đổi tên ở mục `report.sheets` trong `config.yaml`). Mỗi tab có:
+
+- Bảng xếp hạng dùng **tên nghệ sĩ**: hạng, tổng vote, % hạng mục, tăng 1 phút / 1 giờ / 24 giờ, giá trị tiền ước tính, và dòng **TỔNG CỘNG**.
+- Biểu đồ cột tổng vote hiện tại, và biểu đồ đường Top 10 theo giờ.
+- Bảng **tổng vote theo giờ**: mỗi nghệ sĩ một cột, lấy giá trị ở lần lấy số cuối cùng của mỗi giờ.
+
+Tab báo cáo tự cập nhật sau mỗi lượt lấy số, chỉ tốn 1 lượt ghi. Hệ thống **không đọc lại** các tab này, nên người xem có sửa hay xoá tab cũng không ảnh hưởng tới dữ liệu gốc (`votes_*`, `rank_*`, `candidates`, `runs`, `meta`); lượt sau hệ thống sẽ tự ghi đè hoặc tạo lại. Trong `/admin` có nút **Cập nhật báo cáo ngay**. Tắt tính năng này bằng `report.enabled: false`.
+
+Tiền được tính theo gói rẻ nhất/vote trong `pricing.packages`. Hiện tại có gói **10 vote = 3.000 đ**, tức 300 đ/vote, mỗi tài khoản mua tối đa 5 lượt. Đây là **giá trị ước tính** vì có vote miễn phí.
 
 ## Cách tính
 

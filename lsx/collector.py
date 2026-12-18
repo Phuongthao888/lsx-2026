@@ -1,6 +1,6 @@
 """Vòng lặp thu thập: mỗi chu kỳ lưu một snapshot cho từng hạng mục.
 
-Chu kỳ mặc định lấy từ config (`poll_interval_minutes`), có thể đổi lúc đang chạy ở trang /admin
+Chu kỳ mặc định lấy từ config (`poll_interval_seconds`), có thể đổi lúc đang chạy ở trang /admin
 (lưu vào meta `poll_interval_seconds`, collector nhận ngay qua `wake`).
 """
 import collections
@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from logging.handlers import RotatingFileHandler
 
 from .api import FetchFailed, VoteApi
-from .config import TS_FMT, now_vn, resolve
+from .config import TS_FMT, default_interval_seconds, now_vn, resolve
 
 log = logging.getLogger("lsx.collector")
 
@@ -53,7 +53,7 @@ class Collector:
         self.last_error = None
         self.store = store
         self.api = api or VoteApi(cfg)
-        self.default_interval = int(cfg.get("poll_interval_minutes", 5)) * 60
+        self.default_interval = default_interval_seconds(cfg)
         self.start = datetime.strptime(cfg["event_start_fallback"], TS_FMT)
         self.end = datetime.strptime(cfg["event_end_fallback"], TS_FMT)
         self.pending = []  # snapshot đã lấy được nhưng ghi vào kho bị lỗi -> ghi lại lượt sau
