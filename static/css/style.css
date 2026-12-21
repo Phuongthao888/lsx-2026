@@ -88,6 +88,7 @@ main.container { flex: 1; width: 100%; max-width: 1400px; margin: 0 auto; paddin
 .chart-controls { margin-bottom: 16px; }
 .chart-controls .chips { align-self: center; padding-bottom: 2px; }
 .gain { color: var(--success); font-weight: 600; }
+.limit-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; color: var(--text-secondary); font-size: 13px; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); overflow: hidden; }
 .card + .card, .card + .grid, .grid + .card, .stats + .card, .note + .card { margin-top: 16px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--border); }

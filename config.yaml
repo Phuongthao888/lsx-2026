@@ -43,6 +43,11 @@ storage:
 
 top_n: 10
 
+# Số nghệ sĩ hiện mặc định trên dashboard theo hạng mục (vẫn theo dõi đủ; người xem bấm "Hiện đủ" để xem hết).
+# Hạng mục không ghi ở đây hiện đủ.
+display_limit:
+  EVENT_WigVk: 20
+
 # Nghệ sĩ mặc định làm mốc so sánh (có thể đổi trên dashboard).
 # Hạng mục không có nghệ sĩ này thì mốc mặc định là hạng 1.
 baseline_artist: "LYHAN"

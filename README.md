@@ -129,6 +129,7 @@ Gói Free có 750 giờ mỗi tháng, đủ cho 1 service chạy 24/7. Khi Rende
 ## Dùng dashboard
 
 - **Navbar** trên cùng có 2 tab: **Nghệ sĩ Nữ** và **Nghệ sĩ Nam**. Chọn tab nào thì dashboard hiển thị hạng mục đó.
+- Hạng mục **Nam** có 75 nghệ sĩ, nên mặc định dashboard chỉ hiện **Top 20**. Nghệ sĩ làm mốc luôn được hiện, kể cả khi đứng ngoài Top 20. Bấm **Hiện đủ 75 nghệ sĩ** để xem hết; lựa chọn này được nhớ trên trình duyệt. Hệ thống vẫn theo dõi và lưu đủ 75 người, tổng cộng và thứ hạng vẫn tính trên đủ 75 người. Ô chọn nghệ sĩ làm mốc, Máy tính chi phí và biểu đồ so sánh vẫn có đủ 75 người. Đổi số này ở `display_limit` trong `config.yaml`; hạng mục không ghi ở đó thì hiện đủ.
 - **Nghệ sĩ làm mốc so sánh** (ô chọn ngay dưới tiêu đề): mặc định là **LYHAN** (đổi mặc định ở `baseline_artist` trong `config.yaml`). Có thể chọn bất kỳ nghệ sĩ nào. Mỗi hạng mục nhớ mốc riêng, kể cả khi chuyển qua lại trên navbar.
 - Tab **So sánh với &lt;mốc&gt;** gồm:
   - Hạng của mốc, khoảng cách tới Top 1, tới người ngay trên, tới người ngay dưới, so với mốc Top 10.

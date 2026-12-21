@@ -207,6 +207,7 @@
     const cat = S.cat;
     const base = store(`lsx-base-${cat}`) || '';
     const q = new URLSearchParams({ lookback: lookback(), base, win: gainWin(), packages: JSON.stringify(S.packages) });
+    if (store(`lsx-all-${cat}`)) q.set('limit', '0');
     try {
       const d = await api(`/api/category/${cat}?${q}`);
       if (cat !== S.cat) return;
@@ -214,7 +215,7 @@
       renderAlerts();
       if (d.empty) { clearPanels(); return; }
       store(`lsx-base-${cat}`, d.base.candidate_id);
-      renderBaseSelect(); renderCompare(); renderRanking(); renderSummary(); renderCalcSelects();
+      renderLimitBar(); renderBaseSelect(); renderCompare(); renderRanking(); renderSummary(); renderCalcSelects();
       if (S.tab === 'charts') loadSeries();
       if (S.tab === 'calc') runCalc();
       if (S.tab === 'status') loadStatus();
@@ -239,15 +240,32 @@
   }
 
   function clearPanels() {
+    $('#limitBar').hidden = true;
     ['#baseStats', '#catStats', '#baseTopNote', '#compareNote', '#rankNote', '#catStatsNote', '#compareLegend'].forEach((s) => { $(s).innerHTML = ''; });
     ['#compareTable', '#rankTable', '#summaryTable'].forEach((s) => { $(s).innerHTML = ''; });
     $('#baseSelect').innerHTML = '';
     Object.keys(S.charts).forEach((k) => { S.charts[k].destroy(); delete S.charts[k]; });
   }
 
+  // Hạng mục đông nghệ sĩ: mặc định chỉ hiện Top N (vẫn theo dõi đủ), người xem bấm để hiện hết
+  function renderLimitBar() {
+    const d = S.data, bar = $('#limitBar');
+    if (!d.limit_default || d.total_count <= d.limit_default) { bar.hidden = true; return; }
+    bar.hidden = false;
+    const all = !d.limit;
+    const msg = all
+      ? `Đang hiện đủ <b>${d.total_count}</b> nghệ sĩ.`
+      : `Đang hiện <b>Top ${d.limit}</b> / ${d.total_count} nghệ sĩ`
+        + (d.shown_count > d.limit ? ' (kèm nghệ sĩ làm mốc)' : '')
+        + `; tổng cộng và thứ hạng vẫn tính trên đủ ${d.total_count} người.`;
+    const btn = all ? `Chỉ hiện Top ${d.limit_default}` : `Hiện đủ ${d.total_count} nghệ sĩ`;
+    bar.innerHTML = `<span>${msg}</span><button type="button" class="btn btn-outline btn-sm" id="limitToggle">${btn}</button>`;
+    $('#limitToggle').addEventListener('click', () => { store(`lsx-all-${S.cat}`, all ? null : '1'); loadCategory(); });
+  }
+
   function renderBaseSelect() {
     const d = S.data;
-    $('#baseSelect').innerHTML = d.leaderboard.map((r) =>
+    $('#baseSelect').innerHTML = d.roster.map((r) =>
       `<option value="${esc(r.candidate_id)}" ${r.candidate_id === d.base.candidate_id ? 'selected' : ''}>${esc(r.rank_api)}. ${esc(r.name)}</option>`).join('');
   }
 
@@ -360,7 +378,7 @@
   function pickedIds() {
     const d = S.data;
     if (!S.picked[S.cat]) {
-      const ids = [d.base.candidate_id, ...d.leaderboard.map((r) => r.candidate_id)];
+      const ids = [d.base.candidate_id, ...d.roster.map((r) => r.candidate_id)];
       S.picked[S.cat] = [...new Set(ids)].slice(0, 5);
     }
     return S.picked[S.cat];
@@ -422,7 +440,7 @@
 
   function renderArtistPicker() {
     const ids = pickedIds();
-    $('#artistPicker').innerHTML = S.data.leaderboard.map((r) => {
+    $('#artistPicker').innerHTML = S.data.roster.map((r) => {
       const i = ids.indexOf(r.candidate_id);
       const dot = i >= 0 ? `<i class="swatch" style="background:${series(i)}"></i>` : '';
       return `<button type="button" class="chip ${i >= 0 ? 'on' : ''}" data-id="${esc(r.candidate_id)}">${dot}${esc(r.name)}</button>`;
@@ -489,10 +507,10 @@
 
   function renderCalcSelects() {
     const d = S.data;
-    const opts = (sel) => d.leaderboard.map((r) => `<option value="${esc(r.candidate_id)}" ${r.candidate_id === sel ? 'selected' : ''}>${esc(r.rank_api)}. ${esc(r.name)}</option>`).join('');
+    const opts = (sel) => d.roster.map((r) => `<option value="${esc(r.candidate_id)}" ${r.candidate_id === sel ? 'selected' : ''}>${esc(r.rank_api)}. ${esc(r.name)}</option>`).join('');
     const me = $('#calcMe').dataset.cat === S.cat && $('#calcMe').value ? $('#calcMe').value : d.base.candidate_id;
     $('#calcMe').innerHTML = opts(me); $('#calcMe').dataset.cat = S.cat;
-    const rival = $('#calcRival').dataset.cat === S.cat ? $('#calcRival').value : d.leaderboard[0].candidate_id;
+    const rival = $('#calcRival').dataset.cat === S.cat ? $('#calcRival').value : d.roster[0].candidate_id;
     $('#calcRival').innerHTML = opts(rival); $('#calcRival').dataset.cat = S.cat;
     if (!$('#calcHours').dataset.touched) $('#calcHours').value = (Math.round(d.hours_left * 10) / 10).toString();
   }

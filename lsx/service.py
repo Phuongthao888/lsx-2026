@@ -351,8 +351,16 @@ class DataService:
         }
 
     # ------------------------------------------------------------------ API: hạng mục
-    def category_payload(self, cat, lookback, base_id=None, packages=None, win=None):
+    def display_limit(self, cat):
+        """Số nghệ sĩ hiện mặc định của hạng mục (0 = hiện đủ)."""
+        return int((self.cfg.get("display_limit") or {}).get(cat, 0) or 0)
+
+    def category_payload(self, cat, lookback, base_id=None, packages=None, win=None, limit=None):
+        """limit: None = theo config `display_limit`; 0 = hiện đủ. Thống kê luôn tính trên đủ nghệ sĩ,
+        chỉ cắt bớt các bảng gửi xuống trình duyệt (luôn giữ nghệ sĩ làm mốc)."""
         win = win or self.gain_window_seconds()
+        limit_default = self.display_limit(cat)
+        limit = limit_default if limit is None else int(limit)
         try:
             lb, d, preview_ts = self._cat_data(cat, lookback, win)
         except Exception as e:
@@ -372,7 +380,18 @@ class DataService:
         pos = int(cmp.index[cmp["is_base"]][0])
         top_col = f"so với mốc Top {self.top_n}"
         actual = lb["_win_s"].dropna()
+        total_count = len(lb)
+        if 0 < limit < total_count:
+            keep = set(lb["candidate_id"].iloc[:limit]) | {base_id}
+            lb_out = lb[lb["candidate_id"].isin(keep)]
+            cmp_out = cmp[cmp["candidate_id"].isin(keep)]
+            summary = summary[summary["candidate_id"].isin(keep)]
+        else:
+            lb_out, cmp_out = lb, cmp
         return {
+            "roster": records(lb.rename(columns={"hạng": "rank_api"})[["candidate_id", "rank_api", "name"]]),
+            "total_count": total_count, "shown_count": len(lb_out),
+            "limit": limit if 0 < limit < total_count else 0, "limit_default": limit_default,
             "empty": False,
             "preview": None if preview_ts is None else preview_ts.strftime(TS_FMT),
             "gain_window": {"requested": win, "actual": float(actual.median()) if len(actual) else None},
@@ -381,11 +400,11 @@ class DataService:
                 "total": float(lb["votes"].sum()), "gain_1h": float(lb["tăng 1h"].sum()), "gain_24h": g24,
                 "window_24h": float(lb["_win24"].max()), "vnd_24h": money.estimate_vnd(g24, pkgs),
             },
-            "leaderboard": records(lb.rename(columns={top_col: "top_gap", "cách hạng trên": "gap_above",
+            "leaderboard": records(lb_out.rename(columns={top_col: "top_gap", "cách hạng trên": "gap_above",
                                                       "tăng 1h": "gain_1h", "tăng 24h": "gain_24h", "hạng": "rank_api",
                                                       "tăng W": "gain_w", "_win_s": "win_s"})
                                    [["candidate_id", "rank_api", "name", "votes", "gap_above"]
-                                    + (["top_gap"] if top_col in lb else []) + ["gain_1h", "gain_24h", "rate_h", "gain_w", "win_s", "rate_s"]]),
+                                    + (["top_gap"] if top_col in lb_out else []) + ["gain_1h", "gain_24h", "rate_h", "gain_w", "win_s", "rate_s"]]),
             "base": {
                 "candidate_id": base_id, "name": b["name"], "rank": int(b["hạng"]), "votes": float(b["votes"]),
                 "position": pos,
@@ -394,7 +413,7 @@ class DataService:
                 "below": None if pos + 1 >= len(cmp) else {"name": cmp.iloc[pos + 1]["name"], "gap": float(-cmp.iloc[pos + 1]["chênh lệch"])},
                 "top_gap": float(lb.loc[lb["candidate_id"] == base_id, top_col].iloc[0]) if top_col in lb else None,
             },
-            "compare": records(cmp.rename(columns={"hạng": "rank_api", "chênh lệch": "diff", "thay đổi 1h": "diff_change_1h",
+            "compare": records(cmp_out.rename(columns={"hạng": "rank_api", "chênh lệch": "diff", "thay đổi 1h": "diff_change_1h",
                                                    "giờ bắt kịp": "catch_up_h", "kịp trước khi đóng cổng": "in_time",
                                                    "tăng 1h": "gain_1h", "tăng 24h": "gain_24h",
                                                    "tăng W": "gain_w", "_win_s": "win_s"})),

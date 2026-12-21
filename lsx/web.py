@@ -111,11 +111,12 @@ def _packages(raw):
 
 @app.get("/api/category/{cat}")
 def category(cat: str, lookback: int = Query(6, ge=1, le=72), base: str | None = None,
-             packages: str | None = None, win: int | None = Query(None, ge=10, le=7 * 86400)):
+             packages: str | None = None, win: int | None = Query(None, ge=10, le=7 * 86400),
+             limit: int | None = Query(None, ge=0, le=1000)):
     if cat not in cfg["categories"]:
         return JSONResponse({"error": "Không có hạng mục này"}, status_code=404)
     svc.ensure_fresh()
-    return svc.category_payload(cat, lookback, base, _packages(packages), win)
+    return svc.category_payload(cat, lookback, base, _packages(packages), win, limit)
 
 
 @app.get("/api/category/{cat}/series")
