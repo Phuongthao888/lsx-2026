@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 GAP_FACTOR = 1.5
+RECENT_MARGIN_H = 6  # bảng xếp hạng chỉ cần dữ liệu (khoảng dài nhất + 6 giờ dự phòng) gần nhất
 
 ST_OK = "đủ dữ liệu"
 ST_GAP = "có khoảng mất dữ liệu"
@@ -148,14 +149,14 @@ def window_gain(df, hours=None, seconds=None):
     cols = ["category", "candidate_id", "votes_last", "ts_last", "gain", "window_s", "window_h", "rate_s", "rate_h"]
     if df.empty:
         return pd.DataFrame(columns=cols)
-    s = df.sort_values("ts")
+    s = df if df["ts"].is_monotonic_increasing else df.sort_values("ts")
     last = s.groupby(["category", "candidate_id"]).tail(1)[["category", "candidate_id", "ts", "votes"]] \
         .rename(columns={"ts": "ts_last", "votes": "votes_last"})
     first = s.groupby(["category", "candidate_id"]).head(1)[["category", "candidate_id", "ts", "votes"]] \
         .rename(columns={"ts": "ts_first", "votes": "votes_first"})
     q = last.assign(target=last["ts_last"] - span).sort_values("target")
     ref = s[["category", "candidate_id", "ts", "votes"]].rename(columns={"ts": "ts_ref", "votes": "votes_ref"})
-    m = pd.merge_asof(q, ref.sort_values("ts_ref"), left_on="target", right_on="ts_ref",
+    m = pd.merge_asof(q, ref, left_on="target", right_on="ts_ref",  # s đã sắp theo ts
                       by=["category", "candidate_id"], direction="backward")
     m = m.merge(first, on=["category", "candidate_id"], how="left")
     m["ts_ref"] = m["ts_ref"].fillna(m["ts_first"])
@@ -177,7 +178,11 @@ def leaderboard(df, category, top_n=10, lookback_h=6, win_s=300):
     d = df[df["category"] == category]
     if d.empty:
         return pd.DataFrame()
-    last = d.sort_values("ts").groupby("candidate_id").tail(1).copy()
+    # Chỉ dùng dữ liệu gần đây: các cột "tăng ..." cần tối đa max(24h, lookback, W); thêm 6 giờ dự phòng
+    # để vẫn tìm được mốc so sánh khi có khoảng mất dữ liệu. Nhanh và không chậm dần theo lượng lịch sử.
+    span_h = max(24, lookback_h, win_s / 3600) + RECENT_MARGIN_H
+    d = d[d["ts"] >= d["ts"].max() - pd.Timedelta(hours=span_h)].sort_values("ts")
+    last = d.groupby("candidate_id").tail(1).copy()
     last = last.sort_values(["votes", "rank"], ascending=[False, True]).reset_index(drop=True)
     last["hạng"] = last["rank"].astype("Int64")
     v = last["votes"]

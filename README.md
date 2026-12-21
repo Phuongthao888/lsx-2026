@@ -182,6 +182,12 @@ Sau mỗi lần deploy hoặc khởi động lại, app đọc lại toàn bộ 
 
 Đo trên dữ liệu thật ngày 21/12 (khoảng 463 nghìn dòng): thời gian khởi động giảm từ khoảng 7 giây xuống khoảng 4 giây. Thời gian này tăng dần theo lượng dữ liệu.
 
+## Dashboard nhanh, không phải chờ tính toán
+
+- **Tính sẵn ở luồng nền.** Sau mỗi lượt lấy số, server tính sẵn thống kê trên một bản sao. Trong lúc đó người xem vẫn thấy bản trước, tức chậm hơn 1 lượt trong vài giây. Tính xong mới đổi sang bản mới, nên người xem không phải chờ.
+- **Chỉ tính phần mới.** Thống kê theo giờ/ngày giữ nguyên phần cũ, chỉ tính lại giờ/ngày cuối cùng. Bảng xếp hạng chỉ dùng dữ liệu gần đây (24 giờ hoặc khoảng đã chọn, cộng thêm 6 giờ dự phòng), nên không chậm dần khi lịch sử dài ra. Kết quả đã được đối chiếu với cách tính lại toàn bộ và giống hệt.
+- **Nén gzip.** Dữ liệu gửi xuống trình duyệt được nén, ví dụ trang Nam từ khoảng 19 KB còn khoảng 4 KB.
+
 ## Cách tính
 
 - **Vote tăng** = chênh lệch tổng vote giữa 2 snapshot liên tiếp. Vote tăng được tính vào giờ của snapshot sau.

@@ -5,6 +5,7 @@
   (chu kỳ ngắn mà đọc lại cả sheet mỗi lần sẽ rất chậm và tốn quota).
 - Collector chạy tiến trình khác (`python collect.py`): đọc lại kho sau mỗi chu kỳ (tối thiểu 60 giây).
 """
+import copy
 import io
 import json
 import logging
@@ -60,10 +61,20 @@ class DataService:
         self.loaded_at = 0.0
         self.stale = True
         self.version = 0
-        self.df = stats.prepare(pd.DataFrame())
+        self.df = stats.prepare(pd.DataFrame())   # dữ liệu ĐANG PHỤC VỤ người xem (đã tính sẵn thống kê)
         self.runs = pd.DataFrame()
         self.meta = {}
         self._cache = {}
+        # Dữ liệu mới nhất (có thể chưa tính xong thống kê). Luồng "warm" tính sẵn rồi mới đổi sang phục vụ,
+        # nên người xem không bao giờ phải chờ tính lại sau mỗi lượt lấy số.
+        self._latest_df = self.df
+        self._latest_runs = self.runs
+        self._gen = 0                      # tăng khi nạp lại toàn bộ / đổi chu kỳ -> bỏ kết quả đang tính dở
+        self._warm_event = threading.Event()
+        self._warm_thread = None
+        self._new_rows = None              # chỉ dùng trong bản sao lúc tính sẵn: các dòng mới so với bản đang phục vụ
+        self._prev_base = None
+        self.warm_seconds = None
         self.collector = None
         self.collector_error = None
         self._api = None
@@ -112,11 +123,14 @@ class DataService:
                     snap, runs, meta = s.load_snapshots(), s.load_runs(), s.get_meta()
                 self.df = stats.prepare(snap)
                 self.runs, self.meta = runs, meta
+                self._latest_df, self._latest_runs = self.df, self.runs
+                self._gen += 1
                 self.version += 1
-                self._cache.clear()
+                self._cache = {}
                 self.store_error = None
                 log.info("Nạp dữ liệu: %d dòng trong %.1fs", len(self.df), time.time() - t)
                 self._seed_interval()
+                self.request_warm()
                 if self.inprocess:
                     self.write_report()
             except Exception as e:
@@ -134,23 +148,80 @@ class DataService:
         with self._lock:
             new = [{"ts": ts.strftime(TS_FMT), "category": cat, **r} for ts, cat, rows in saved for r in rows]
             if new:
+                # Dòng mới luôn mới hơn mọi dòng cũ, nên chỉ nối vào cuối: thứ tự thời gian trong từng nghệ sĩ vẫn đúng
                 add = stats.prepare(pd.DataFrame(new))
-                self.df = (add if self.df.empty else pd.concat([self.df, add], ignore_index=True)
-                           .sort_values(["category", "candidate_id", "ts"]).reset_index(drop=True))
+                self._latest_df = add if self._latest_df.empty else pd.concat([self._latest_df, add], ignore_index=True)
             if runs:
                 add = pd.DataFrame([[a.strftime(TS_FMT) if hasattr(a, "strftime") else a, b, c, d, e]
                                     for a, b, c, d, e in runs], columns=["ts", "category", "status", "attempts", "error"])
-                self.runs = pd.concat([self.runs, add], ignore_index=True) if len(self.runs) else add
-            self.version += 1
-            self._cache.clear()
+                self._latest_runs = pd.concat([self._latest_runs, add], ignore_index=True) if len(self._latest_runs) else add
+        self.request_warm()
         if saved:
             self.write_report()
 
+    # ------------------------------------------------------------------ tính sẵn thống kê (luồng nền)
+    def request_warm(self):
+        if self._warm_thread is None or not self._warm_thread.is_alive():
+            self._warm_thread = threading.Thread(target=self._warm_loop, name="warm", daemon=True)
+            self._warm_thread.start()
+        self._warm_event.set()
+
+    def _warm_loop(self):
+        while True:
+            self._warm_event.wait()
+            self._warm_event.clear()
+            try:
+                self.warm_once()
+            except Exception:
+                log.exception("Tính sẵn thống kê lỗi")
+
+    def warm_once(self):
+        """Tính sẵn thống kê cho bản dữ liệu mới nhất trên một BẢN SAO, xong mới đổi sang phục vụ."""
+        t = time.time()
+        with self._lock:
+            df, runs, gen = self._latest_df, self._latest_runs, self._gen
+            pub_df, pub_version = self.df, self.version
+            pub_base = self._cache.get((pub_version, "base"))
+        shadow = copy.copy(self)
+        shadow.df, shadow.runs = df, runs
+        shadow._cache = {}
+        shadow.version = -1
+        # Tính thêm phần mới nếu bản mới = bản đang phục vụ + các dòng nối thêm
+        if pub_base is not None and 0 < len(pub_df) <= len(df) and df.iloc[:1].index.equals(pub_df.iloc[:1].index) \
+                and gen == pub_base.get("gen"):
+            shadow._new_rows = df.iloc[len(pub_df):]
+            shadow._prev_base = pub_base
+        else:
+            shadow._new_rows = shadow._prev_base = None
+        shadow._gen_for_base = gen
+        shadow.warm_defaults()
+        with self._lock:
+            if gen != self._gen:        # vừa nạp lại toàn bộ / đổi chu kỳ: bỏ kết quả, tính lại
+                self._warm_event.set()
+                return
+            self.version += 1
+            self.df, self.runs = df, runs
+            self._cache = {(self.version, k[1]): v for k, v in shadow._cache.items()}
+        self.warm_seconds = time.time() - t
+        log.debug("Tính sẵn thống kê %.2fs (%d dòng)", self.warm_seconds, len(df))
+
+    def warm_defaults(self):
+        """Tính trước những gì dashboard cần với tuỳ chọn mặc định."""
+        self._base()
+        lookback = int(self.cfg["calculator"].get("lookback_hours", 6))
+        for cat in self.cfg["categories"]:
+            if (self.df["category"] == cat).any():
+                self.leaderboard(cat, lookback, self.gain_window_seconds())
+                self.summary(cat)
+                self.series_payload(cat, (), 3600, 0)
+                self.gaps(cat)
+        self.gaps(None)
+
     def write_report(self, wait=False):
         """Ghi các tab báo cáo (chạy nền, không làm chậm collector)."""
-        if self.report is None or self.df.empty:
+        if self.report is None or self._latest_df.empty:
             return
-        args = (self.df, self.top_n, self.cfg["pricing"]["packages"], self.gain_window_seconds())
+        args = (self._latest_df, self.top_n, self.cfg["pricing"]["packages"], self.gain_window_seconds())
         if wait:
             self.report.write(*args)
         else:
@@ -245,8 +316,10 @@ class DataService:
         self.store().set_meta(upd)
         with self._lock:
             self.meta.update(upd)
+            self._gen += 1
             self.version += 1
             self._cache.clear()
+        self.request_warm()
         if self.collector and "poll_interval_seconds" in upd:
             self.collector.wake.set()
         log.info("Admin đổi cài đặt: %s", {k: v for k, v in upd.items() if k != "interval_history"})
@@ -285,17 +358,58 @@ class DataService:
         return max((self.event_times()[1] - now_vn()).total_seconds() / 3600, 0)
 
     # ------------------------------------------------------------------ tính toán (có cache)
+    BUCKETS = {"hourly_c": ("h", True), "hourly_cat": ("h", False), "daily_c": ("D", True), "daily_cat": ("D", False)}
+
     def _base(self):
         def build():
-            iv = stats.intervals(self.df, self.schedule())
-            return {
-                "iv": iv,
-                "hourly_c": stats.bucketed(iv, "h", True),
-                "hourly_cat": stats.bucketed(iv, "h", False),
-                "daily_c": stats.bucketed(iv, "D", True),
-                "daily_cat": stats.bucketed(iv, "D", False),
-            }
+            sched = self.schedule()
+            prev, new = getattr(self, "_prev_base", None), getattr(self, "_new_rows", None)
+            gen = getattr(self, "_gen_for_base", self._gen)
+            if prev is not None and new is not None and len(new) and not prev["iv"].empty:
+                return self._base_incremental(prev, new, sched, gen)
+            iv = stats.intervals(self.df, sched)
+            out = {"iv": iv, "gen": gen,
+                   "last_rows": self.df.groupby(["category", "candidate_id"], sort=False).tail(1)}
+            for key, (freq, byc) in self.BUCKETS.items():
+                out[key] = stats.bucketed(iv, freq, byc)
+            return out
         return self._cached("base", build)
+
+    def _base_incremental(self, prev, new, sched, gen):
+        """Chỉ tính các khoảng mới và các giờ/ngày bị ảnh hưởng; phần cũ giữ nguyên từ lần trước."""
+        small = pd.concat([prev["last_rows"], new], ignore_index=True)
+        new_iv = stats.intervals(small, sched)
+        new_iv = new_iv[new_iv["ts"] >= new["ts"].min()]
+        iv = pd.concat([prev["iv"], new_iv], ignore_index=True)
+        out = {"iv": iv, "gen": gen,
+               "last_rows": pd.concat([prev["last_rows"], new], ignore_index=True)
+               .groupby(["category", "candidate_id"], sort=False).tail(1)}
+        last_ts = prev["iv"].groupby("category")["ts"].max()
+        cats = iv["category"].unique()
+        if any(c not in last_ts.index for c in cats):  # hạng mục mới xuất hiện: tính lại toàn bộ cho chắc
+            for key, (freq, byc) in self.BUCKETS.items():
+                out[key] = stats.bucketed(iv, freq, byc)
+            return out
+        # Chỉ cần các khoảng từ đầu ngày của lần trước trở đi (đủ cho cả giờ lẫn ngày)
+        recent = iv[iv["ts"] >= last_ts.min().floor("D")]
+        recent_by_cat = {c: recent[recent["category"] == c] for c in cats}
+        for key, (freq, byc) in self.BUCKETS.items():
+            old, pieces = prev[key], []
+            for cat in cats:
+                # Tính lại từ giờ/ngày cuối của lần trước (có thể chưa trọn) trở đi; phần trước đó giữ nguyên
+                cut = last_ts[cat].floor(freq)
+                i = recent_by_cat[cat]
+                pieces += [old[(old["category"] == cat) & (old["bucket"] < cut)], stats.bucketed(i[i["ts"] >= cut], freq, byc)]
+            out[key] = pd.concat(pieces, ignore_index=True)
+        return out
+
+    def summary(self, cat):
+        return self._cached(("summary", cat), lambda: stats.candidate_summary(
+            self.df[self.df["category"] == cat], self._base()["hourly_c"], cat))
+
+    def gaps(self, cat=None):
+        d = self.df if cat is None else self.df[self.df["category"] == cat]
+        return self._cached(("gaps", cat), lambda: stats.gap_list(d, self.schedule()))
 
     def leaderboard(self, cat, lookback, win=None):
         win = win or self.gain_window_seconds()
@@ -372,7 +486,7 @@ class DataService:
         cmp, b = stats.compare_to_base(lb, base_id, hl)
         pkgs = packages if packages is not None else self.cfg["pricing"]["packages"]
         g24 = float(lb["tăng 24h"].sum())
-        summary = stats.candidate_summary(d, self._base()["hourly_c"], cat)
+        summary = (self.summary(cat) if preview_ts is None else stats.candidate_summary(d, self._base()["hourly_c"], cat)).copy()
         rr = money.per_vote_range(pkgs)
         if rr:
             summary["vnd_day_low"] = summary["TB 1 ngày"] * rr[0]
@@ -443,15 +557,17 @@ class DataService:
         if n_buckets > BUCKET_MAX_COUNT:
             return {"error": f"Quá nhiều cột ({int(n_buckets):,}). Hãy gộp theo khoảng dài hơn hoặc xem khoảng thời gian ngắn hơn."
                     .replace(",", "."), "bucket_seconds": bucket}
-        bc = self._cached(("bucket_cat", cat, bucket, span), lambda: stats.bucketed(iv, bucket, False))
+        if bucket == 3600 and not span:  # mặc định: dùng lại bảng theo giờ đã tính sẵn
+            bc = hc
+        else:
+            bc = self._cached(("bucket_cat", cat, bucket, span), lambda: stats.bucketed(iv, bucket, False))
         out = {
             "bucket_seconds": bucket, "bucket_clamped": clamped, "span_seconds": int(span or 0),
             "buckets": records(bc[["bucket", "delta", "status"]]),
             "hourly": records(hc[["bucket", "delta", "status"]]),
             "daily": records(dc[["bucket", "delta", "status"]]),
             "profile": records(stats.hour_of_day_profile(hc).rename(columns={"giờ": "hour", "TB vote": "avg", "số ngày": "days"})),
-            "gaps": records(stats.gap_list(self.df[self.df["category"] == cat], self.schedule())
-                            .rename(columns={"từ": "from", "đến": "to", "số phút": "minutes"})),
+            "gaps": records(self.gaps(cat).rename(columns={"từ": "from", "đến": "to", "số phút": "minutes"})),
         }
         if ids and not d_cat.empty:
             h = stats.bucketed(iv[iv["candidate_id"].isin(ids)], bucket, True)
@@ -485,8 +601,7 @@ class DataService:
                        last_run=r["ts"].max().strftime(TS_FMT),
                        last_ok=None if ok.empty else ok["ts"].max().strftime(TS_FMT),
                        recent_errors=records(r[r["status"] != "ok"].sort_values("ts", ascending=False).head(100)))
-        out["gaps"] = records(stats.gap_list(self.df, self.schedule())
-                              .rename(columns={"từ": "from", "đến": "to", "số phút": "minutes"}))
+        out["gaps"] = records(self.gaps(None).rename(columns={"từ": "from", "đến": "to", "số phút": "minutes"}))
         return out
 
     def health(self):

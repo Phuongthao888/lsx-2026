@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
@@ -42,6 +43,8 @@ async def lifespan(_app):
 
 app = FastAPI(title=APP_NAME, docs_url=None, redoc_url=None, lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+# Nén gzip dữ liệu gửi xuống trình duyệt (JSON, HTML, JS, CSS) khi lớn hơn 1 KB
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
 templates = Jinja2Templates(directory=str(ROOT / "templates"))
 templates.env.globals.update(app_name=APP_NAME, asset=lambda p: f"/static/{p}?v={ASSET_VERSION}")
 
