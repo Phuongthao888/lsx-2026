@@ -19,6 +19,7 @@ from .config import TS_FMT, resolve
 log = logging.getLogger("lsx.storage")
 
 SNAP_COLS = ["ts", "category", "candidate_id", "name", "votes", "rank"]
+RANK_TAIL = 60  # số dòng cuối của tab rank_* đọc thứ hạng chính thức khi khởi động
 RUN_COLS = ["ts", "category", "status", "attempts", "error"]
 
 
@@ -131,6 +132,12 @@ class SheetsStore:
         for cat in categories:
             specs[f"votes_{cat}"] = ["ts"]
             specs[f"rank_{cat}"] = ["ts"]
+        # Tiêu đề của mọi tab đã có + toàn bộ tab candidates: đọc chung 1 request (trước đây mỗi tab 1 request)
+        have = [t for t in specs if t in existing]
+        ranges = [f"'{t}'!1:1" for t in have] + (["'candidates'"] if "candidates" in existing else [])
+        got = self.sh.values_batch_get(ranges).get("valueRanges", []) if ranges else []
+        heads = {t: (vr.get("values") or [[]])[0] for t, vr in zip(have, got)}
+        cand = got[-1].get("values", [])[1:] if "candidates" in existing and got else []
         for title, header in specs.items():
             ws = existing.get(title)
             if ws is None:
@@ -138,10 +145,9 @@ class SheetsStore:
                 ws.update(range_name="A1", values=[header])
                 self.headers[title] = list(header)
             else:
-                self.headers[title] = ws.row_values(1) or list(header)
+                self.headers[title] = [str(h) for h in heads.get(title, [])] or list(header)
             self.ws[title] = ws
         # Sheet mặc định "Sheet1"/"Trang tính1" không dùng tới: để nguyên, không xoá.
-        cand = self.ws["candidates"].get_all_values()[1:]
         self.known_candidates = {(r[0], str(r[1])) for r in cand if len(r) >= 2}
 
     def _ensure_columns(self, title, ids):
@@ -186,28 +192,58 @@ class SheetsStore:
                                        params={"valueRenderOption": "UNFORMATTED_VALUE"})
         return {t: vr.get("values", []) for t, vr in zip(titles, res.get("valueRanges", []))}
 
-    def load_snapshots(self):
-        titles = ["candidates"] + [f"{k}_{c}" for c in self.categories for k in ("votes", "rank")]
-        data = self._read_all(titles)
+    @staticmethod
+    def _long(values, kind):
+        """Bảng ngang (ts + mỗi nghệ sĩ 1 cột) -> dạng dọc [ts, candidate_id, kind]."""
+        header = [str(h) for h in values[0]]
+        width = len(header)
+        body = [list(r[:width]) + [""] * (width - len(r)) for r in values[1:]]
+        df = pd.DataFrame(body, columns=header)
+        m = df.melt(id_vars="ts", var_name="candidate_id", value_name=kind)
+        m[kind] = pd.to_numeric(m[kind].replace("", None), errors="coerce")
+        m["ts"] = m["ts"].astype(str)
+        return m.dropna(subset=[kind])
+
+    def load_all(self):
+        """(snapshots, runs, meta) chỉ với 2 request: votes_* + candidates + runs + meta, rồi đuôi các tab rank_*."""
+        data = self._read_all(["candidates", "runs", "meta"] + [f"votes_{c}" for c in self.categories])
+        return self.load_snapshots(data), self._runs_frame(data["runs"]), self._meta_dict(data["meta"])
+
+    def load_snapshots(self, data=None):
+        """Đọc tab votes_* đầy đủ; thứ hạng lịch sử tính từ số vote (bằng vote -> cùng hạng),
+        còn RANK_TAIL dòng cuối của tab rank_* (gồm snapshot mới nhất) dùng thứ hạng chính thức của 1VOTE.
+        Không đọc cả tab rank_* nên tải ít hơn gần một nửa."""
+        if data is None:
+            data = self._read_all(["candidates"] + [f"votes_{c}" for c in self.categories])
         cand = data["candidates"][1:]
         names = {(r[0], str(r[1])): r[2] for r in cand if len(r) >= 3}
+        # Các dòng cuối của tab rank_* (số dòng 2 tab có thể lệch nhau vài dòng nếu có lượt ghi lỗi)
+        tail_ranges, tail_cats = [], []
+        for cat in self.categories:
+            n = len(data[f"votes_{cat}"])
+            if n >= 2:
+                tail_ranges += [f"'rank_{cat}'!1:1", f"'rank_{cat}'!{max(2, n - RANK_TAIL)}:{n + RANK_TAIL}"]
+                tail_cats.append(cat)
+        tails = {}
+        if tail_ranges:
+            vr = self.sh.values_batch_get(tail_ranges, params={"valueRenderOption": "UNFORMATTED_VALUE"}).get("valueRanges", [])
+            for i, cat in enumerate(tail_cats):
+                head = (vr[2 * i].get("values") or [[]])[0]
+                rows = vr[2 * i + 1].get("values", []) if 2 * i + 1 < len(vr) else []
+                if head and rows:
+                    tails[cat] = self._long([head] + rows, "rank")
         frames = []
         for cat in self.categories:
-            long = {}
-            for kind in ("votes", "rank"):
-                values = data[f"{kind}_{cat}"]
-                if len(values) < 2:
-                    break
-                header = [str(h) for h in values[0]]
-                width = len(header)
-                body = [list(r) + [""] * (width - len(r)) for r in values[1:]]
-                df = pd.DataFrame([r[:width] for r in body], columns=header)
-                m = df.melt(id_vars="ts", var_name="candidate_id", value_name=kind)
-                m[kind] = pd.to_numeric(m[kind].replace("", None), errors="coerce")
-                long[kind] = m.dropna(subset=[kind])
-            if len(long) < 2:
+            values = data[f"votes_{cat}"]
+            if len(values) < 2:
                 continue
-            df = long["votes"].merge(long["rank"], on=["ts", "candidate_id"], how="left")
+            df = self._long(values, "votes")
+            df["rank"] = df.groupby("ts")["votes"].rank(method="min", ascending=False)
+            if cat in tails and len(tails[cat]):
+                off = tails[cat].set_index(["ts", "candidate_id"])["rank"]
+                key = pd.MultiIndex.from_frame(df[["ts", "candidate_id"]])
+                official = off.reindex(key).to_numpy()
+                df["rank"] = df["rank"].where(pd.isna(official), official)
             df["category"] = cat
             df["name"] = [names.get((cat, cid), cid) for cid in df["candidate_id"]]
             frames.append(df)
@@ -218,7 +254,10 @@ class SheetsStore:
         return out[SNAP_COLS]
 
     def load_runs(self):
-        values = self._read_all(["runs"])["runs"]
+        return self._runs_frame(self._read_all(["runs"])["runs"])
+
+    @staticmethod
+    def _runs_frame(values):
         if len(values) < 2:
             return pd.DataFrame(columns=RUN_COLS)
         rows = [list(r) + [""] * (len(RUN_COLS) - len(r)) for r in values[1:]]
@@ -231,5 +270,8 @@ class SheetsStore:
         ws.update(range_name="A1", values=[["key", "value"]] + [[k, v] for k, v in merged.items()])
 
     def get_meta(self):
-        values = self._read_all(["meta"])["meta"]
+        return self._meta_dict(self._read_all(["meta"])["meta"])
+
+    @staticmethod
+    def _meta_dict(values):
         return {str(r[0]): str(r[1]) for r in values[1:] if len(r) >= 2}

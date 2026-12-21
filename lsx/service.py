@@ -106,7 +106,10 @@ class DataService:
             try:
                 s = self.store()
                 t = time.time()
-                snap, runs, meta = s.load_snapshots(), s.load_runs(), s.get_meta()
+                if hasattr(s, "load_all"):  # Google Sheets: gộp request cho nhanh
+                    snap, runs, meta = s.load_all()
+                else:
+                    snap, runs, meta = s.load_snapshots(), s.load_runs(), s.get_meta()
                 self.df = stats.prepare(snap)
                 self.runs, self.meta = runs, meta
                 self.version += 1

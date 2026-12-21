@@ -171,6 +171,16 @@ Tab báo cáo tự cập nhật sau mỗi lượt lấy số, chỉ tốn 1 lư�
 
 Tiền được tính theo gói rẻ nhất/vote trong `pricing.packages`. Hiện tại có gói **10 vote = 3.000 đ**, tức 300 đ/vote, mỗi tài khoản mua tối đa 5 lượt. Đây là **giá trị ước tính** vì có vote miễn phí.
 
+## Tốc độ khởi động (đọc Google Sheet)
+
+Sau mỗi lần deploy hoặc khởi động lại, app đọc lại toàn bộ dữ liệu từ sheet **một lần**. Sau đó dữ liệu nằm trong RAM, không đọc lại sheet nữa. Để bước này nhanh:
+
+- Tiêu đề các tab và danh sách nghệ sĩ được đọc trong **1 request**. Số vote, nhật ký `runs` và `meta` được đọc chung trong 1 request khác.
+- **Không đọc cả tab `rank_*`.** Thứ hạng của lịch sử được tính lại từ số vote: ai bằng vote thì cùng hạng. Riêng khoảng 60 dòng cuối của tab `rank_*`, trong đó có snapshot mới nhất, thì dùng **thứ hạng chính thức của 1VOTE**. Dữ liệu trong sheet giữ nguyên, các tab `rank_*` vẫn được ghi đầy đủ như cũ.
+- Dữ liệu được **nạp ngầm ngay khi server khởi động**, nên người xem đầu tiên không phải chờ.
+
+Đo trên dữ liệu thật ngày 21/12 (khoảng 463 nghìn dòng): thời gian khởi động giảm từ khoảng 7 giây xuống khoảng 4 giây. Thời gian này tăng dần theo lượng dữ liệu.
+
 ## Cách tính
 
 - **Vote tăng** = chênh lệch tổng vote giữa 2 snapshot liên tiếp. Vote tăng được tính vào giờ của snapshot sau.

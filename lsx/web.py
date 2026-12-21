@@ -1,6 +1,7 @@
 """Web dashboard (FastAPI + Jinja2 + JS thuần)."""
 import base64
 import hmac
+import threading
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -34,6 +35,8 @@ async def lifespan(_app):
     if RUN_COLLECTOR:
         svc.start_collector()
         log.info("Collector chạy nền trong cùng tiến trình web")
+    # Nạp dữ liệu ngầm ngay khi khởi động: người xem đầu tiên không phải chờ đọc cả sheet
+    threading.Thread(target=svc.ensure_fresh, name="preload", daemon=True).start()
     yield
 
 
