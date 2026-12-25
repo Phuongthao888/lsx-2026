@@ -6,9 +6,11 @@
 - Collector chạy tiến trình khác (`python collect.py`): đọc lại kho sau mỗi chu kỳ (tối thiểu 60 giây).
 """
 import copy
+import ctypes
 import io
 import json
 import logging
+import sys
 import threading
 import time
 from datetime import datetime
@@ -34,6 +36,29 @@ SHEET_READ_PER_MIN = 60                # request đọc / phút / người dùng
 # Cột "Tăng trong W giây" và gộp biểu đồ: giới hạn người dùng được chọn
 WIN_MIN_SECONDS, WIN_MAX_SECONDS = 10, 7 * 86400
 BUCKET_MAX_COUNT = 3000                # số cột tối đa trên 1 biểu đồ
+
+
+def release_memory():
+    """Linux (Render): trả phần RAM pandas vừa giải phóng về hệ điều hành, tránh vượt 512 MB."""
+    if _libc is not None:
+        try:
+            _libc.malloc_trim(0)
+        except Exception:
+            pass
+
+
+def _load_libc():
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        libc.mallopt(-8, 2)  # M_ARENA_MAX = 2: nhiều luồng không tạo thêm vùng nhớ riêng (đỡ phình RAM)
+        return libc
+    except Exception:
+        return None
+
+
+_libc = _load_libc()
 
 
 def records(df):
@@ -129,6 +154,8 @@ class DataService:
                 self._cache = {}
                 self.store_error = None
                 log.info("Nạp dữ liệu: %d dòng trong %.1fs", len(self.df), time.time() - t)
+                del snap
+                release_memory()
                 self._seed_interval()
                 self.request_warm()
                 if self.inprocess:
@@ -150,7 +177,7 @@ class DataService:
             if new:
                 # Dòng mới luôn mới hơn mọi dòng cũ, nên chỉ nối vào cuối: thứ tự thời gian trong từng nghệ sĩ vẫn đúng
                 add = stats.prepare(pd.DataFrame(new))
-                self._latest_df = add if self._latest_df.empty else pd.concat([self._latest_df, add], ignore_index=True)
+                self._latest_df = stats.append_rows(self._latest_df, add)
             if runs:
                 add = pd.DataFrame([[a.strftime(TS_FMT) if hasattr(a, "strftime") else a, b, c, d, e]
                                     for a, b, c, d, e in runs], columns=["ts", "category", "status", "attempts", "error"])
@@ -202,6 +229,8 @@ class DataService:
             self.version += 1
             self.df, self.runs = df, runs
             self._cache = {(self.version, k[1]): v for k, v in shadow._cache.items()}
+        del shadow, pub_base
+        release_memory()
         self.warm_seconds = time.time() - t
         log.debug("Tính sẵn thống kê %.2fs (%d dòng)", self.warm_seconds, len(df))
 
@@ -369,7 +398,7 @@ class DataService:
                 return self._base_incremental(prev, new, sched, gen)
             iv = stats.intervals(self.df, sched)
             out = {"iv": iv, "gen": gen,
-                   "last_rows": self.df.groupby(["category", "candidate_id"], sort=False).tail(1)}
+                   "last_rows": self.df.groupby(["category", "candidate_id"], sort=False, observed=True).tail(1)}
             for key, (freq, byc) in self.BUCKETS.items():
                 out[key] = stats.bucketed(iv, freq, byc)
             return out
@@ -377,13 +406,12 @@ class DataService:
 
     def _base_incremental(self, prev, new, sched, gen):
         """Chỉ tính các khoảng mới và các giờ/ngày bị ảnh hưởng; phần cũ giữ nguyên từ lần trước."""
-        small = pd.concat([prev["last_rows"], new], ignore_index=True)
+        small = stats.append_rows(prev["last_rows"], new)
         new_iv = stats.intervals(small, sched)
         new_iv = new_iv[new_iv["ts"] >= new["ts"].min()]
-        iv = pd.concat([prev["iv"], new_iv], ignore_index=True)
+        iv = stats.append_rows(prev["iv"], new_iv)
         out = {"iv": iv, "gen": gen,
-               "last_rows": pd.concat([prev["last_rows"], new], ignore_index=True)
-               .groupby(["category", "candidate_id"], sort=False).tail(1)}
+               "last_rows": small.groupby(["category", "candidate_id"], sort=False, observed=True).tail(1)}
         last_ts = prev["iv"].groupby("category")["ts"].max()
         cats = iv["category"].unique()
         if any(c not in last_ts.index for c in cats):  # hạng mục mới xuất hiện: tính lại toàn bộ cho chắc

@@ -49,7 +49,35 @@ def prepare(snap):
     df["rank"] = pd.to_numeric(df["rank"], errors="coerce")
     df["candidate_id"] = df["candidate_id"].astype(str)
     df = df.dropna(subset=["votes"])
-    return df.sort_values(["category", "candidate_id", "ts"]).reset_index(drop=True)
+    df = df.sort_values(["category", "candidate_id", "ts"]).reset_index(drop=True)
+    return compact(df)
+
+
+CAT_COLS = ("category", "candidate_id", "name")
+
+
+def compact(df):
+    """Cột chữ lặp lại (hạng mục, mã, tên) -> kiểu category: ~1 byte/dòng thay vì cả chuỗi.
+    Với ~800k dòng, tiết kiệm vài chục MB RAM (Render free chỉ có 512 MB)."""
+    for c in CAT_COLS:
+        if c in df.columns and not isinstance(df[c].dtype, pd.CategoricalDtype):
+            df[c] = df[c].astype("category")
+    return df
+
+
+def append_rows(a, b):
+    """Nối b vào cuối a, giữ kiểu category (gộp danh mục) để không phình RAM."""
+    if a.empty:
+        return b
+    if b.empty:
+        return a
+    a, b = a.copy(deep=False), b.copy(deep=False)
+    for c in CAT_COLS:
+        if c in a.columns and c in b.columns:
+            ca, cb = a[c].astype("category"), b[c].astype("category")
+            cats = ca.cat.categories.union(cb.cat.categories, sort=False)
+            a[c], b[c] = ca.cat.set_categories(cats), cb.cat.set_categories(cats)
+    return pd.concat([a, b], ignore_index=True)
 
 
 def names(df):
@@ -60,15 +88,20 @@ def intervals(df, schedule):
     """Mỗi dòng = 1 khoảng giữa 2 snapshot liên tiếp của 1 nghệ sĩ."""
     sched = as_schedule(schedule)
     if df.empty:
-        return pd.DataFrame(columns=["category", "candidate_id", "ts", "prev_ts", "delta", "minutes", "gap"])
-    g = df.groupby(["category", "candidate_id"], sort=False)
-    out = df.assign(prev_ts=g["ts"].shift(), prev_votes=g["votes"].shift()).dropna(subset=["prev_ts"]).copy()
-    out["delta"] = out["votes"] - out["prev_votes"]
-    out["minutes"] = (out["ts"] - out["prev_ts"]).dt.total_seconds() / 60
+        return pd.DataFrame(columns=["category", "candidate_id", "name", "ts", "delta", "minutes", "gap"])
+    g = df.groupby(["category", "candidate_id"], sort=False, observed=True)
+    prev_ts = g["ts"].shift()
+    keep = prev_ts.notna().to_numpy()
+    prev_ts = prev_ts[keep]
+    prev_votes = g["votes"].shift()[keep].to_numpy()
+    # Chỉ lấy các cột cần dùng (không sao chép cả bảng nhiều lần như trước)
+    out = df.loc[keep, ["category", "candidate_id", "name", "ts"]]
+    out["delta"] = df["votes"].to_numpy()[keep] - prev_votes
+    out["minutes"] = (out["ts"] - prev_ts).dt.total_seconds() / 60
     # Chu kỳ "mong đợi" = chu kỳ lớn hơn giữa 2 đầu khoảng (tránh báo nhầm lúc vừa đổi chu kỳ)
-    expected = np.maximum(sched.minutes_at(out["prev_ts"]), sched.minutes_at(out["ts"]))
+    expected = np.maximum(sched.minutes_at(prev_ts), sched.minutes_at(out["ts"]))
     out["gap"] = out["minutes"].to_numpy() > expected * GAP_FACTOR
-    return out[["category", "candidate_id", "name", "ts", "prev_ts", "delta", "minutes", "gap"]]
+    return out
 
 
 def gap_list(df, schedule):
