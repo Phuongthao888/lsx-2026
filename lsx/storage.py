@@ -202,7 +202,9 @@ class SheetsStore:
         m = df.melt(id_vars="ts", var_name="candidate_id", value_name=kind)
         m[kind] = pd.to_numeric(m[kind].replace("", None), errors="coerce")
         m["ts"] = m["ts"].astype(str)
-        return m.dropna(subset=[kind])
+        m = m.dropna(subset=[kind])
+        # 2 collector cùng ghi (vd. máy local + Render) có thể tạo dòng trùng thời điểm: giữ dòng ghi sau
+        return m.drop_duplicates(["ts", "candidate_id"], keep="last")
 
     def load_all(self):
         """(snapshots, runs, meta) chỉ với 2 request: votes_* + candidates + runs + meta, rồi đuôi các tab rank_*."""
